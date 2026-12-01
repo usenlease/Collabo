@@ -731,17 +731,18 @@ export default {
      const pending=await env.DB.prepare("SELECT id FROM collabo_collaborator_exits WHERE project_id=? AND application_id=? AND status='pending' LIMIT 1").bind(exits[1],applicationId).first();
      if(pending)return json({error:'A departure request is already pending'},409);
      const id=crypto.randomUUID();
-     await env.DB.prepare("INSERT INTO collabo_collaborator_exits(id,project_id,applicant_clerk_id,application_id,requested_by,request_type,status,reason) VALUES(?,?,?,?,?,?,'pending',?)").bind(id,exits[1],target,applicationId,user,b.request_type,reason).run();
+     await env.DB.batch([env.DB.prepare("INSERT INTO collabo_collaborator_exits(id,project_id,applicant_clerk_id,application_id,requested_by,request_type,status,reason) VALUES(?,?,?,?,?,?,'pending',?)").bind(id,exits[1],target,applicationId,user,b.request_type,reason),env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),b.request_type==='termination'?target:project.owner_clerk_id,b.request_type==='termination'?'Termination request received':'Withdrawal request received',reason+' — Open the Collabo to respond.','#project/'+exits[1])]);
      return json({id,status:'pending',review_required:true},201);
     }
     if(request.method==='PATCH'&&exits[2]){
-     if(!isOwner)return json({error:'Only the initiator can review a departure request'},403);
+     // Review authorization is determined by request type below.
      const b=await body(request);
      if(!['approve','decline'].includes(b?.decision))return json({error:'Invalid decision'},400);
      const note=String(b.note||'').trim();
      if(note.length>2000)return json({error:'Review note too long'},400);
-     const exit=await env.DB.prepare("SELECT applicant_clerk_id,application_id,status FROM collabo_collaborator_exits WHERE id=? AND project_id=?").bind(exits[2],exits[1]).first();
+     const exit=await env.DB.prepare("SELECT applicant_clerk_id,application_id,status,request_type FROM collabo_collaborator_exits WHERE id=? AND project_id=?").bind(exits[2],exits[1]).first();
      if(!exit||exit.status!=='pending')return json({error:'Request no longer pending'},409);
+     if(exit.request_type==='termination'?exit.applicant_clerk_id!==user:!isOwner)return json({error:'Only the designated recipient may respond'},403);
      const next=b.decision==='approve'?'completed':'declined';
      // Update only after the participant's status has been changed. D1 batch is atomic.
      const statements=[];
