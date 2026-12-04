@@ -519,7 +519,7 @@ export default {
     const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('project_needs','role_applications')").all();
     const names=new Set(tables.results.map(t=>t.name));
     if(!names.has('project_needs'))return json({needs:[],requirements_available:false});
-    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
+    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved,MAX(0,n.quantity-COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0)) AS available FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,0 AS approved,n.quantity AS available FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
     const needs=await env.DB.prepare(sql).bind(needsRoute[1]).all();
     return json({needs:needs.results,requirements_available:true});
    }
