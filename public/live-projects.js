@@ -591,6 +591,239 @@ async function refreshExits(){
  try{
   const data=await api('/projects/'+match[1]+'/collaborator-exits');
   const rows=data.exits||[];
+  // A completed termination must immediately remove that specific role from
+  // the affected collaborator's "My approved application" panel.
+  if(!p.is_owner){
+   const departed=new Set(rows.filter(x=>x.status==='completed'&&x.request_type==='termination'&&x.application_id).map(x=>x.application_id));
+   const visibleApps=apps.filter(a=>a.status==='approved'&&!departed.has(a.id));
+   const privateSection=document.getElementById('private-application-status');
+   const host=document.getElementById('my-applications');
+   if(privateSection&&host){
+    privateSection.hidden=!visibleApps.length;
+    host.innerHTML=visibleApps.map(a=>'<div class="my-role-status" data-status="approved"><strong>'+esc(a.item_name)+'</strong> <span class="my-role-badge">Approved</span> <span>Bid: (x=>!p.is_owner&&x.application_id&&x.request_type==='termination'&&x.status==='pending'&&!x.termination_response);
+  approved=approved.filter(a=>!rows.some(x=>x.application_id===a.id&&x.status==='pending'));
+  if(incoming.length||(p.is_owner&&rows.some(x=>x.status==='pending'&&(x.request_type==='withdrawal'||x.termination_response))))exitTab.open=true;
+  exitHost.innerHTML='<h3>Collaborator departures & replacements</h3><p>Withdrawals require initiator review; terminations require the affected collaborator’s response. Previous group messages remain in the Collabo. Private conversations are not shared with replacements.</p>'+
+   (p.is_owner?'<form id="exit-request"><label>Approved role<select name="application_id" required>'+approved.map(a=>'<option value="'+esc(a.id)+'" data-applicant="'+esc(a.applicant_clerk_id)+'">'+esc(a.item_name||'Collaborator')+' — '+esc((data.collaborator_names||{})[a.applicant_clerk_id]||'Name unavailable')+'</option>').join('')+'</select></label><label>Reason for termination<select name="reason_category" required><option value="">Select a reason</option><option value="Budget or pricing">Budget or pricing</option><option value="Skills or experience mismatch">Skills or experience mismatch</option><option value="Timeline or availability">Timeline or availability</option><option value="Scope or technical mismatch">Scope or technical mismatch</option><option value="Project scope or priorities changed">Project scope or priorities changed</option><option value="Requirements not met">Requirements not met</option><option value="Non-performance or missed commitments">Non-performance or missed commitments</option><option value="Mutual agreement">Mutual agreement</option><option value="Other">Other — specify</option></select></label><label class="termination-other" hidden>Other reason<textarea name="reason_other" maxlength="1900" placeholder="Describe the reason"></textarea></label><button type="submit">Request termination</button></form>':'<form id="exit-request"><label>Select role to leave<select name="application_id" required>'+approved.map(a=>'<option value="'+esc(a.id)+'">'+esc(a.item_name||'Role')+'</option>').join('')+'</select></label><label>Reason for withdrawal<textarea name="reason" minlength="10" maxlength="2000" required></textarea></label><button type="submit">Request withdrawal</button></form>')+
+   '<div id="exit-status" role="status"></div><h4>Departure history</h4>'+rows.map(x=>'<article><strong>'+esc(x.role_title||'Role')+' — '+esc(x.request_type)+' — '+esc(x.termination_response?(x.status==='pending'?x.termination_response+' — awaiting finalization':x.status+' — '+x.termination_response):x.status)+'</strong><small> '+esc(x.created_at)+'</small>'+(x.reason?'<p>'+esc(x.reason)+'</p>':'')+(x.response_note?'<p>Collaborator response: '+esc(x.response_note)+'</p>':'')+(x.status==='pending'&&((p.is_owner&&(x.request_type==='withdrawal'||(x.request_type==='termination'&&x.termination_response)))||(!p.is_owner&&x.application_id&&x.request_type==='termination'&&!x.termination_response))?'<button type="button" data-exit-id="'+esc(x.id)+'" data-exit-decision="approve">'+ (x.request_type==='termination'?(p.is_owner?'Finalize termination':'Accept termination'):'Finalize departure')+'</button>'+((p.is_owner&&x.request_type==='termination')?'':' <button type="button" data-exit-id="'+esc(x.id)+'" data-exit-decision="decline">'+ (x.request_type==='termination'?'Dispute termination':'Decline request')+'</button>'):'')+'</article>').join('')+'<p>Replacement collaborators can apply for newly available roles and, once approved, read existing project group chat. Private messages remain restricted.</p>';
+  const form=exitHost.querySelector('#exit-request');
+  if(!approved.length)form.hidden=true;
+  if(p.is_owner){const category=form.elements.reason_category,other=form.elements.reason_other;category.onchange=()=>{const isOther=category.value==='Other';form.querySelector('.termination-other').hidden=!isOther;other.required=isOther;};category.onchange();}
+  form.onsubmit=async e=>{e.preventDefault();const f=new FormData(form),out=exitHost.querySelector('#exit-status');try{await api('/projects/'+match[1]+'/collaborator-exits',{method:'POST',body:JSON.stringify({request_type:p.is_owner?'termination':'withdrawal',application_id:f.get('application_id'),applicant_clerk_id:p.is_owner?form.querySelector('select[name="application_id"] option:checked')?.dataset.applicant:undefined,reason:p.is_owner?(f.get('reason_category')==='Other'?String(f.get('reason_other')||'').trim():('Termination reason: '+String(f.get('reason_category')||''))):f.get('reason')})});await refreshExits()}catch(err){out.textContent=err.message}};
+  exitHost.querySelectorAll('[data-exit-decision]').forEach(btn=>btn.onclick=async()=>{const out=exitHost.querySelector('#exit-status');const note=prompt('Review note / dispute reason (outstanding obligations must be settled separately):');if(note===null)return;try{await api('/projects/'+match[1]+'/collaborator-exits/'+btn.dataset.exitId,{method:'PATCH',body:JSON.stringify({decision:btn.dataset.exitDecision,note})});location.reload()}catch(err){out.textContent=err.message}});
+ }catch(err){exitHost.innerHTML='<h3>Collaborator departures & replacements</h3><p>Departure management requires the database migration. '+esc(err.message)+'</p>'}
+}
+refreshExits();
+if(p.is_owner){
+ const initiatorPanel=document.createElement('section');
+ initiatorPanel.id='initiator-exit-handover';
+ initiatorPanel.className='notice';
+ exitTab.insertAdjacentElement('afterend',initiatorPanel);
+ async function loadInitiatorExits(){
+  try{
+   const data=await api('/projects/'+match[1]+'/initiator-exit');
+   const requests=data.requests||[];
+   initiatorPanel.innerHTML='<h3>Initiator Exit & Project Handover</h3><p>As the initiator, you may request a leadership transfer, project pause, or closure. Existing commitments remain in effect until formally resolved.</p>'+
+    '<form id="initiator-exit-form"><label>How should this Collabo continue?<select name="exit_option" required><option value="transfer">Transfer leadership</option><option value="pause">Pause the Collabo</option><option value="close">Request project closure</option></select></label>'+
+    '<label id="initiator-successor-label">Proposed successor (must accept before transfer)<input name="proposed_successor" maxlength="200" placeholder="Approved collaborator name or account ID" required></label>'+
+    '<label>Reason for leaving<textarea name="reason" minlength="10" maxlength="2000" required></textarea></label>'+
+    '<label>Outstanding work, payments, agreements and obligations<textarea name="obligations" minlength="5" maxlength="3000" required></textarea></label>'+
+    '<label><input type="checkbox" name="acknowledge" required> I understand this request does not cancel existing obligations or immediately transfer ownership.</label>'+
+    '<button type="submit">Submit initiator exit request</button></form><p id="initiator-exit-status" role="status"></p>'+
+    '<h4>Initiator exit requests</h4>'+requests.map(x=>'<article><strong>'+esc(x.exit_option)+' — '+esc(x.status)+'</strong><small> '+esc(x.created_at)+'</small><p>'+esc(x.reason)+'</p></article>').join('');
+   const form=initiatorPanel.querySelector('#initiator-exit-form');
+   const option=form.elements.exit_option,successor=form.elements.proposed_successor;
+   option.onchange=()=>{const transfer=option.value==='transfer';initiatorPanel.querySelector('#initiator-successor-label').hidden=!transfer;successor.required=transfer;};
+   option.onchange();
+   if(requests.some(x=>x.status==='pending')){form.querySelector('button[type=submit]').disabled=true;initiatorPanel.querySelector('#initiator-exit-status').textContent='An initiator exit request is pending review.';}
+   form.onsubmit=async e=>{e.preventDefault();const f=new FormData(form),out=initiatorPanel.querySelector('#initiator-exit-status');try{const result=await api('/projects/'+match[1]+'/initiator-exit',{method:'POST',body:JSON.stringify({exit_option:f.get('exit_option'),proposed_successor:f.get('proposed_successor'),reason:f.get('reason'),obligations:f.get('obligations'),acknowledge:f.has('acknowledge')})});out.textContent=result.message;await loadInitiatorExits()}catch(err){out.textContent=err.message}};
+  }catch(err){initiatorPanel.innerHTML='<h3>Initiator Exit & Project Handover</h3><p>'+esc(err.message)+'</p>';}
+ }
+ loadInitiatorExits();
+}
+if(p.is_owner){const host=document.getElementById('applications');host.innerHTML=apps.filter(a=>a.status==='pending').map(a=>'<article data-application-status="'+esc(a.status)+'"><div class="application-title"><strong>'+esc(a.item_name)+'</strong><span class="application-status" data-status="'+esc(a.status)+'">'+esc(a.status==='declined'?'Rejected':a.status)+'</span></div><p><strong>Experience:</strong> '+esc(a.experience)+'</p><p><strong>Quantity:</strong> '+a.offered_quantity+' · <strong>Rate:</strong> '+esc(a.currency)+' '+a.rate_amount+' per '+esc(a.rate_period)+'</p>'+(a.message?'<p><strong>Message:</strong> '+esc(a.message)+'</p>':'')+(a.status==='pending'?'<button data-decision="approved" data-app="'+esc(a.id)+'">Approve</button> <button data-decision="declined" data-app="'+esc(a.id)+'">Decline</button>':'')+'</article>').join('')||'<p>No applications awaiting your decision.</p>';host.querySelectorAll('[data-decision]').forEach(btn=>btn.onclick=async()=>{
+ const action=btn.dataset.decision;
+ const card=btn.closest('article');
+ const buttons=card?.querySelectorAll('[data-decision]')||[];
+ buttons.forEach(b=>b.disabled=true);
+ try{
+  await api('/projects/'+match[1]+'/role-applications/'+btn.dataset.app,{method:'PATCH',body:JSON.stringify({status:action})});
+  const currentScroll=window.scrollY;
+  activePage=''; // Force reload after a decision; the same-route guard otherwise leaves stale pending cards.
+  await route();
+  window.scrollTo(0,currentScroll);
+ }catch(err){
+  buttons.forEach(b=>b.disabled=false);
+  if(/not pending|already decided/i.test(err.message)){
+   const currentScroll=window.scrollY;
+   activePage='';
+   await route();
+   window.scrollTo(0,currentScroll);
+  }else alert(err.message);
+ }
+})}else {
+ const host=document.getElementById('my-applications');
+ const approvedOwnApps=apps.filter(a=>a.status==='approved');
+ const privateSection=document.getElementById('private-application-status');
+ if(privateSection)privateSection.hidden=!approvedOwnApps.length;
+ host.innerHTML=approvedOwnApps.map(a=>'<div class="my-role-status" data-status="'+esc(a.status)+'"><strong>'+esc(a.item_name)+'</strong> <span class="my-role-badge">'+esc(a.status==='declined'?'Declined':a.status==='approved'?'Approved':a.status==='pending'?'Pending':a.status)+'</span> <span>Bid: $'+Number(a.rate_amount).toFixed(2)+' / '+esc(a.rate_period)+'</span>'+(a.status==='pending'?'<form class="edit-bid-form" data-application="'+esc(a.id)+'"><label>Revise your bid ($ USD) <input name="rate_amount" type="number" min="0" step="0.01" required value="'+Number(a.rate_amount).toFixed(2)+'"></label><button type="submit">Save revised bid</button><small role="status"></small></form>':'')+'</div>').join('');
+ host.querySelectorAll('.edit-bid-form').forEach(form=>form.addEventListener('submit',async e=>{
+  e.preventDefault();const button=form.querySelector('button'),status=form.querySelector('[role="status"]');button.disabled=true;status.textContent='Saving…';
+  try{
+   await api('/projects/'+match[1]+'/role-applications/'+form.dataset.application,{method:'PUT',body:JSON.stringify({rate_amount:Number(form.elements.rate_amount.value)})});
+   const currentScroll=window.scrollY;activePage='';await route();window.scrollTo(0,currentScroll);
+  }catch(err){status.textContent=err.message;button.disabled=false}
+ }));
+}
+if(p.is_owner){
+ const controls=document.createElement('section');controls.className='owner-controls';controls.innerHTML='<h3>Manage your Collabo</h3><p id="owner-manage-feedback" role="status"></p><button id="owner-edit" type="button">Edit project / Save changes</button> <button id="owner-repost" type="button">Repost project</button> <button id="owner-pause" type="button">'+(p.status==='paused'?'Resume project':'Pause project')+'</button> <button id="owner-delete" type="button" style="color:#a21b1b">Delete project</button><div id="owner-edit-area" hidden></div>';
+ root.prepend(controls);
+ const feedback=controls.querySelector('#owner-manage-feedback'),editArea=controls.querySelector('#owner-edit-area');
+ const locked=apps.length>0;
+ if(locked){for(const id of ['owner-edit','owner-repost','owner-delete'])controls.querySelector('#'+id).hidden=true;feedback.textContent='Project locked: an application has been received. Editing, reposting and deletion are unavailable. You can pause or resume this Collabo.'}
+ controls.querySelector('#owner-edit').onclick=()=>{
+  editArea.hidden=false;
+  editArea.innerHTML='<form id="owner-edit-form"><label>Project title<input name="title" maxlength="160" required></label><label>Description<textarea name="description" maxlength="5000" required rows="5"></textarea></label><label>Category<input name="category" required maxlength="80"></label><label>Location<input name="location" required maxlength="160"></label><label>Collaboration type<select name="collaboration_mode"><option>Local</option><option>Remote</option><option>Hybrid</option></select></label><button type="submit">Save changes</button></form>';
+  const form=editArea.querySelector('form');for(const key of ['title','description','category','location','collaboration_mode'])form.elements[key].value=p[key]||'';
+  form.onsubmit=async e=>{e.preventDefault();const button=form.querySelector('button[type=submit]');button.disabled=true;try{await api('/projects/'+match[1],{method:'PUT',body:JSON.stringify(Object.fromEntries(new FormData(form)))});feedback.textContent='Changes saved.';activePage=null;await route()}catch(err){feedback.textContent=err.message;button.disabled=false}};
+ };
+ controls.querySelector('#owner-repost').onclick=async()=>{if(!confirm('Repost this project and make it open for applications?'))return;try{await api('/projects/'+match[1],{method:'PUT',body:JSON.stringify({...p,repost:true})});activePage=null;await route()}catch(err){feedback.textContent=err.message}};
+ controls.querySelector('#owner-pause').onclick=async()=>{const status=p.status==='paused'?'open':'paused';const reason=status==='paused'?await requestStatusReason('pause',p.title):'';if(status==='paused'&&!reason)return;try{await api('/projects/'+match[1],{method:'PATCH',body:JSON.stringify({status,reason})});activePage=null;await route()}catch(err){feedback.textContent=err.message}};
+ controls.querySelector('#owner-delete').onclick=async()=>{if(!confirm('Permanently delete this project? This is only allowed before anyone applies.'))return;try{await api('/projects/'+match[1],{method:'DELETE'});location.hash='explore'}catch(err){feedback.textContent=err.message}};
+}
+// Guard against duplicate projection links from other page renderers.
+const projectionLinks=[...main.querySelectorAll('button[data-route="projection/'+match[1]+'"]')];
+projectionLinks.slice(1).forEach(button=>{const wrapper=button.closest('p.projection-link')||button.closest('p');if(wrapper&&wrapper.children.length===1)wrapper.remove();else button.remove()});
+if(p.is_owner||apps.some(a=>a.status==='approved')){
+ const chat=document.getElementById('team-chat');
+ const projectCard=root.querySelector('article');
+ if(projectCard)projectCard.appendChild(chat);
+chat.innerHTML='<h3>Collabo Group Chat</h3><p id="chat-presence-count" role="status">Checking active members…</p><div id="chat-presence-dots" aria-label="Active group chat members" style="display:flex;gap:9px;flex-wrap:wrap;margin:12px 0"></div><button type="button" id="chat-first">Jump to First Message</button><button type="button" id="chat-latest">Latest Messages</button><div id="chat-messages" tabindex="-1" style="max-height:380px;overflow-y:auto;scroll-behavior:smooth">Loading…</div><div id="chat-reply-preview" hidden></div><form id="chat-form"><label>Team message<textarea name="message" maxlength="2000" required></textarea></label><button class="primary" type="submit">Send to team</button></form><button type="button" id="chat-refresh">Refresh messages</button>';const refresh=async(first=false)=>{try{const d=await api('/projects/'+match[1]+'/team-messages'+(first?'?first=1':''));document.getElementById('chat-messages').innerHTML=d.messages.map(m=>'<p data-chat-message="'+esc(m.id)+'"><strong>'+esc((m.sender_name&&m.sender_name!=='Name unavailable'?m.sender_name:'Name unavailable')+' — '+(m.sender_role||'Collaborator'))+':</strong> '+(m.reply_to_id?'<span class="cc-reply-quote" data-jump-to="'+esc(m.reply_to_id)+'" role="button" tabindex="0">↳ '+esc(m.reply_sender_name||'Collaborator')+': '+esc(m.reply_body||'Original message')+'</span>':'')+'<span class="cc-message-body">'+esc(m.body)+'</span>'+(m.edited_at?' <mark class="cc-edited-label">Edited</mark>':'')+' <small>'+esc(m.created_at)+'</small> '+(m.can_edit?'<button type="button" class="cc-edit-btn" data-edit-id="'+esc(m.id)+'">Edit</button>':'')+'<button type="button" class="cc-reply-btn" data-reply-id="'+esc(m.id)+'" data-reply-label="'+esc((m.sender_name||'Collaborator')+' — '+(m.sender_role||'Collaborator'))+'" data-reply-body="'+esc(m.body)+'">↩ Reply</button></p>').join('')||'<p>No messages yet.</p>';const pending=JSON.parse(sessionStorage.getItem('cc-pending-chat-target')||'null');if(pending?.projectId===match[1]){const box=document.getElementById('chat-messages');const target=pending.messageId?[...box.querySelectorAll('[data-chat-message]')].find(el=>el.dataset.chatMessage===pending.messageId):box.lastElementChild;if(target){sessionStorage.removeItem('cc-pending-chat-target');target.style.outline='3px solid #16a34a';target.style.background='#fff8d6';target.scrollIntoView({behavior:'smooth',block:'center'});box.scrollIntoView({behavior:'smooth',block:'center'})}else if(pending.messageId){box.insertAdjacentHTML('beforeend','<p role="status">This message is not among the latest 100 messages.</p>');sessionStorage.removeItem('cc-pending-chat-target')}}}catch(err){document.getElementById('chat-messages').textContent=err.message;if(err.message.includes('being configured')){document.getElementById('chat-form').hidden=true;document.getElementById('chat-refresh').hidden=true};if(err.message.includes('database is being set up')){document.getElementById('chat-form').querySelector('button').disabled=true;document.getElementById('chat-form').querySelector('textarea').disabled=true}}};let replyTarget=null;
+const chatBox=document.getElementById('chat-messages');
+chatBox.addEventListener('click',e=>{
+ const reply=e.target.closest('[data-reply-id]');
+ if(reply){replyTarget=reply.dataset.replyId;const preview=document.getElementById('chat-reply-preview');preview.hidden=false;preview.innerHTML='<strong>Replying to '+esc(reply.dataset.replyLabel)+'</strong><p>'+esc(reply.dataset.replyBody)+'</p><button type="button" id="chat-cancel-reply">Cancel reply</button>';preview.querySelector('button').onclick=()=>{replyTarget=null;preview.hidden=true};document.querySelector('#chat-form textarea').focus();return}
+ const quote=e.target.closest('[data-jump-to]');
+ if(quote){const target=[...chatBox.querySelectorAll('[data-chat-message]')].find(x=>x.dataset.chatMessage===quote.dataset.jumpTo);if(target){target.scrollIntoView({block:'center',behavior:'smooth'});target.style.outline='2px solid #15803d'}else alert('Original message is older than the currently loaded messages. Open chat history to find it.')}
+});
+let longPressTimer=null,longPressStart=null;
+function openMessageEditor(message){
+ const id=message.dataset.chatMessage;
+ if(!message.querySelector('[data-edit-id]'))return;
+ const bodyEl=message.querySelector('.cc-message-body');
+ const original=bodyEl?.textContent||'';
+ if(!bodyEl||message.querySelector('.cc-edit-form'))return;
+ const form=document.createElement('form');form.className='cc-edit-form';
+ form.innerHTML='<label>Edit your message<textarea maxlength="2000" required></textarea></label><button type="submit">Save</button><button type="button" class="cc-cancel-edit">Cancel</button><p role="alert"></p>';
+ const field=form.querySelector('textarea');field.value=original;
+ bodyEl.hidden=true;bodyEl.after(form);field.focus();
+ const cancel=()=>{form.remove();bodyEl.hidden=false};
+ form.querySelector('.cc-cancel-edit').onclick=cancel;
+ form.onsubmit=async event=>{event.preventDefault();try{await api('/projects/'+match[1]+'/team-messages/'+id,{method:'PATCH',body:JSON.stringify({message:field.value})});await refresh()}catch(error){form.querySelector('[role="alert"]').textContent=error.message}};
+}
+// Swipe right to reply; vertical scrolling and long-press editing remain independent.
+let replySwipe=null;
+chatBox.addEventListener('touchstart',e=>{
+ if(e.touches.length!==1||e.target.closest('button,textarea,input,select,[data-jump-to],.cc-edit-form'))return;
+ const message=e.target.closest('[data-chat-message]');
+ if(!message)return;
+ const touch=e.touches[0];
+ replySwipe={message,x:touch.clientX,y:touch.clientY,dx:0,vertical:false};
+},{passive:true});
+chatBox.addEventListener('touchmove',e=>{
+ if(!replySwipe||e.touches.length!==1)return;
+ const touch=e.touches[0],dx=touch.clientX-replySwipe.x,dy=touch.clientY-replySwipe.y;
+ if(Math.abs(dy)>12&&Math.abs(dy)>Math.abs(dx)){replySwipe.vertical=true;replySwipe.message.style.transform='';return}
+ if(!replySwipe.vertical&&dx>0&&dx>Math.abs(dy)*1.4){
+  replySwipe.dx=dx;
+  replySwipe.message.style.transition='none';
+  replySwipe.message.style.transform='translateX('+Math.min(dx,65)+'px)';
+ }
+},{passive:true});
+chatBox.addEventListener('touchend',()=>{
+ if(!replySwipe)return;
+ const gesture=replySwipe;replySwipe=null;
+ gesture.message.style.transition='transform 160ms ease';
+ gesture.message.style.transform='';
+ if(gesture.vertical||gesture.dx<55)return;
+ clearTimeout(longPressTimer);
+ const button=gesture.message.querySelector('[data-reply-id]');
+ if(button){const preview=document.getElementById('chat-reply-preview');replyTarget=button.dataset.replyId;preview.hidden=false;preview.innerHTML='<strong>Replying to '+esc(button.dataset.replyLabel)+'</strong><p>'+esc(button.dataset.replyBody)+'</p><button type="button" id="chat-cancel-reply">Cancel reply</button>';preview.querySelector('button').onclick=()=>{replyTarget=null;preview.hidden=true};document.querySelector('#chat-form textarea').focus()}
+},{passive:true});
+chatBox.addEventListener('touchcancel',()=>{
+ if(replySwipe){replySwipe.message.style.transform='';replySwipe=null}
+},{passive:true});
+chatBox.addEventListener('click',e=>{const button=e.target.closest('[data-edit-id]');if(button)openMessageEditor(button.closest('[data-chat-message]'))});
+chatBox.addEventListener('touchstart',e=>{const m=e.target.closest('[data-chat-message]');if(!m||!m.querySelector('[data-edit-id]')||e.target.closest('button,textarea,[data-jump-to]'))return;const t=e.touches[0];longPressStart={x:t.clientX,y:t.clientY};clearTimeout(longPressTimer);longPressTimer=setTimeout(()=>{longPressTimer=null;openMessageEditor(m)},650)},{passive:true});
+chatBox.addEventListener('touchmove',e=>{if(longPressStart&&e.touches.length){const t=e.touches[0];if(Math.hypot(t.clientX-longPressStart.x,t.clientY-longPressStart.y)>12)clearTimeout(longPressTimer)}},{passive:true});
+for(const eventName of ['touchend','touchcancel'])chatBox.addEventListener(eventName,()=>{clearTimeout(longPressTimer);longPressStart=null},{passive:true});
+chatBox.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-jump-to]')){e.preventDefault();e.target.click()}});
+const presenceDots=document.getElementById('chat-presence-dots');
+const presenceCount=document.getElementById('chat-presence-count');
+let presenceTimer=null;
+const updatePresence=async()=>{
+ if(!document.getElementById('team-chat')?.isConnected){if(presenceTimer)clearInterval(presenceTimer);return}
+ try{
+  const d=await api('/projects/'+match[1]+'/team-presence',{method:'POST',body:JSON.stringify({active:!document.hidden})});
+  presenceCount.textContent=d.collaborators_joined+' approved collaborator'+(d.collaborators_joined===1?'':'s')+' joined · '+d.active.length+' active in chat';
+  presenceDots.innerHTML=d.active.map(m=>{const label=m.role==='initiator'?'Initiator':String(m.label||'Role not specified');const color=m.role==='initiator'?'#dc2626':'#16a34a';return '<span title="'+esc(label)+' active" aria-label="'+esc(label)+' active" style="display:inline-flex;align-items:center;gap:6px;border:1px solid '+color+';border-radius:18px;padding:5px 9px;font-weight:600;font-size:13.8px"><span aria-hidden="true" style="width:13px;height:13px;flex-shrink:0;border-radius:50%;background:'+color+'"></span>'+esc(label)+'</span>'}).join('');
+ }catch(e){presenceCount.textContent='Member activity temporarily unavailable'}
+};
+updatePresence();presenceTimer=setInterval(updatePresence,12000);
+document.getElementById('chat-first').onclick=async()=>{await refresh(true);const list=document.getElementById('chat-messages');list.scrollTop=0;list.focus()};
+document.getElementById('chat-latest').onclick=async()=>{await refresh(false);const list=document.getElementById('chat-messages');list.scrollTop=list.scrollHeight;list.focus()};
+document.getElementById('chat-refresh').onclick=()=>refresh(false);document.getElementById('chat-form').elements.message.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!e.repeat){e.preventDefault();const form=e.currentTarget.form;if(!form.querySelector('button[type="submit"]').disabled&&e.currentTarget.value.trim())form.requestSubmit()}});document.getElementById('chat-form').onsubmit=async e=>{e.preventDefault();const field=e.currentTarget.elements.message;try{await api('/projects/'+match[1]+'/team-messages',{method:'POST',body:JSON.stringify({message:field.value,reply_to_id:replyTarget})});field.value='';replyTarget=null;document.getElementById('chat-reply-preview').hidden=true;await refresh()}catch(err){if(err.message.includes('being configured')){document.getElementById('chat-form').hidden=true;document.getElementById('chat-refresh').hidden=true;document.getElementById('chat-messages').textContent=err.message}else alert(err.message)}};refresh()}
+}catch(err){document.getElementById('project-details').textContent=err.message}return}
+location.hash='home'}
+document.addEventListener('click',e=>{const routeButton=e.target.closest('[data-route]');if(routeButton){e.preventDefault();if(location.hash==='#'+routeButton.dataset.route)route();else location.hash=routeButton.dataset.route;return}const p=e.target.closest('[data-project]');if(p){e.preventDefault();location.hash='project/'+p.dataset.project;return}if(e.target.closest('#initiate')){e.preventDefault();location.hash='post'}if(e.target.closest('#explore')){e.preventDefault();location.hash='explore'}});
+// Bottom-of-screen navigation for long pages, including project details and application forms.
+const bottomBack=document.createElement('div');
+bottomBack.id='cc-bottom-back';
+bottomBack.style.cssText='max-width:1100px;margin:12px auto 24px;padding:0 18px;text-align:left';
+bottomBack.innerHTML='<button type="button" id="cc-bottom-back-button" style="background:#12643e;color:white;border:0;border-radius:9px;padding:12px 22px;font-weight:700;cursor:pointer;min-height:44px">← Back</button>';
+main.insertAdjacentElement('afterend',bottomBack);
+const internalPageHistory=[];
+let previousInternalPage=location.hash||'#home';
+function syncBottomBack(){
+ const current=location.hash||'#home';
+ bottomBack.hidden=current==='#home';
+}
+function trackInternalNavigation(){
+ const current=location.hash||'#home';
+ if(current!==previousInternalPage){
+  internalPageHistory.push(previousInternalPage);
+  if(internalPageHistory.length>30)internalPageHistory.shift();
+  previousInternalPage=current;
+ }
+ syncBottomBack();
+}
+bottomBack.querySelector('button').addEventListener('click',()=>{
+ const current=location.hash||'#home';
+ let target=internalPageHistory.pop();
+ while(target===current&&internalPageHistory.length)target=internalPageHistory.pop();
+ if(!target||target===current)target=current.startsWith('#project/')?'#explore':'#home';
+ previousInternalPage=target;
+ location.hash=target;
+ if(location.hash===target)route();
+ window.scrollTo({top:0,behavior:'instant'});
+});
+window.addEventListener('hashchange',trackInternalNavigation);
+syncBottomBack();
+window.addEventListener('hashchange',route);
+// Authentication updates must not destroy a guest's in-progress form or browsing screen.
+let lastAuthIdentity=window.Clerk?.user?.id||null;
+window.addEventListener('cloudcollabo-auth-changed',()=>{
+ const identity=window.Clerk?.user?.id||null;
+ if(identity===lastAuthIdentity)return;
+ lastAuthIdentity=identity;
+ if(activePage==='post'&&main.querySelector('#project-form'))return;
+ if(activePage==='explore'&&main.querySelector('#project-filter'))return;
+ route();
+});
+route();
+})();+Number(a.rate_amount).toFixed(2)+' / '+esc(a.rate_period)+'</span></div>').join('');
+   }
+  }
   const incoming=rows.filter(x=>!p.is_owner&&x.application_id&&x.request_type==='termination'&&x.status==='pending'&&!x.termination_response);
   approved=approved.filter(a=>!rows.some(x=>x.application_id===a.id&&x.status==='pending'));
   if(incoming.length||(p.is_owner&&rows.some(x=>x.status==='pending'&&(x.request_type==='withdrawal'||x.termination_response))))exitTab.open=true;
