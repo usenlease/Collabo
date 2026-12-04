@@ -555,9 +555,9 @@ export default {
     if(!needs.length||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000))return json({error:'Enter 1–10 valid roles and quantities'},400);
     const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
     if(!table)return json({error:'Role database setup is incomplete'},503);
-    const existing=await env.DB.prepare('SELECT COUNT(*) AS count FROM project_needs WHERE project_id=?').bind(addNeedsRoute[1]).first();
-    if(existing.count>0)return json({error:'This project already has saved roles; existing roles were not changed'},409);
-    await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),addNeedsRoute[1],i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000))));
+    const existing=await env.DB.prepare('SELECT COUNT(*) AS count,COALESCE(MAX(position),0) AS max_position FROM project_needs WHERE project_id=?').bind(addNeedsRoute[1]).first();
+    if(Number(existing.count||0)+needs.length>10)return json({error:'A Collabo can have up to 10 requested roles or resources'},409);
+    await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),addNeedsRoute[1],Number(existing.max_position||0)+i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000))));
     return json({saved:true,role_count:needs.length},201);
    }
    if(url.pathname==='/api/notifications'&&request.method==='GET'){
