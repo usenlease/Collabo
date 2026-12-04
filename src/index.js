@@ -735,35 +735,56 @@ export default {
      return json({id,status:'pending',review_required:true},201);
     }
     if(request.method==='PATCH'&&exits[2]){
-     // Review authorization is determined by request type below.
      const b=await body(request);
-     if(!['approve','decline'].includes(b?.decision))return json({error:'Invalid decision'},400);
      const note=String(b.note||'').trim();
      if(note.length>2000)return json({error:'Review note too long'},400);
      const exit=await env.DB.prepare("SELECT applicant_clerk_id,application_id,status,request_type FROM collabo_collaborator_exits WHERE id=? AND project_id=?").bind(exits[2],exits[1]).first();
-     if(!exit||exit.status!=='pending')return json({error:'Request no longer pending'},409);
-     if(exit.request_type==='termination'?exit.applicant_clerk_id!==user:!isOwner)return json({error:'Only the designated recipient may respond'},403);
-     const next=b.decision==='approve'?'completed':'declined';
-     // Update only after the participant's status has been changed. D1 batch is atomic.
-     const statements=[];
-     if(next==='completed')statements.push(env.DB.prepare("UPDATE role_applications SET status='withdrawn',updated_at=datetime('now') WHERE id=? AND project_id=? AND applicant_clerk_id=? AND status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id));
-     statements.push(env.DB.prepare("UPDATE collabo_collaborator_exits SET status=?,initiator_note=?,resolved_at=datetime('now'),resolved_by=? WHERE id=? AND project_id=? AND status='pending'").bind(next,note,user,exits[2],exits[1]));
-     if(next==='completed'){
-      const role=await env.DB.prepare("SELECT n.item_name,a.offered_quantity FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.status='approved'").bind(exit.application_id,exits[1]).first();
-      if(!role)return json({error:'Role is no longer approved'},409);
-      let name='A collaborator';
-      if(env.CLERK_SECRET_KEY)try{
-       const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(exit.applicant_clerk_id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});
-       if(response.ok){const profile=await response.json();const first=String(profile.first_name||'').trim(),last=String(profile.last_name||'').trim();if(first&&last)name=first+' '+last;}
-      }catch{}
-      const message='System notice: '+name+' has left the role of '+role.item_name+'. '+Number(role.offered_quantity||1)+' previously allocated position(s) released. The initiator can review replacement needs.';
-      const messageId=exits[2];
-      // Deterministic chat ID makes concurrent approvals fail atomically rather than duplicate alerts.
-      statements.push(env.DB.prepare("INSERT INTO project_team_messages(id,project_id,sender_clerk_id,body) VALUES(?,?,?,?)").bind(messageId,exits[1],project.owner_clerk_id,message));
-      statements.push(env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),recipient.id,CASE WHEN recipient.id=? THEN 'Role vacancy: replacement needed' ELSE 'Collaborator departure' END,?,? FROM (SELECT DISTINCT applicant_clerk_id AS id FROM role_applications WHERE project_id=? AND status='approved' UNION SELECT ? AS id) recipient").bind(project.owner_clerk_id,message,'#project/'+exits[1],exits[1],project.owner_clerk_id));
+     if(!exit)return json({error:'Departure request not found'},404);
+     if(exit.request_type==='termination'){
+      if(b.decision==='approve'||b.decision==='decline'){
+       if(exit.applicant_clerk_id!==user)return json({error:'Only the affected collaborator may submit this response'},403);
+       if(exit.status!=='pending')return json({error:'You have already responded to this termination request'},409);
+       const next=b.decision==='approve'?'collaborator_agreed':'collaborator_disagreed';
+       await env.DB.prepare("UPDATE collabo_collaborator_exits SET status=?,initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status='pending'").bind(next,note,user,exits[2],exits[1]).run();
+       await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),project.owner_clerk_id,'Collaborator responded to termination',('The affected collaborator '+(b.decision==='approve'?'agreed':'disagreed')+'. The termination is awaiting your final decision.'+(note?' Note: '+note:''),'#project/'+exits[1])).run();
+       return json({status:next,finalization_required:true});
+      }
+      if(b.decision==='finalize'){
+       if(!isOwner)return json({error:'Only the initiator may finalize a termination'},403);
+       if(!['collaborator_agreed','collaborator_disagreed'].includes(exit.status))return json({error:'The collaborator must respond before you finalize termination'},409);
+       const role=await env.DB.prepare("SELECT n.item_name,a.offered_quantity,a.need_id FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.applicant_clerk_id=? AND a.status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id).first();
+       if(!role)return json({error:'Role is no longer approved'},409);
+       const qty=Math.max(1,Number(role.offered_quantity)||1);
+       const name='A collaborator';
+       const message='System notice: '+name+' has been removed from '+role.item_name+'. '+qty+' position(s) are now available again under Collaborators / Resources Wanted.';
+       await env.DB.batch([
+        env.DB.prepare("UPDATE role_applications SET status='withdrawn',updated_at=datetime('now') WHERE id=? AND project_id=? AND applicant_clerk_id=? AND status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id),
+        env.DB.prepare("UPDATE collabo_collaborator_exits SET status='completed',initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status IN ('collaborator_agreed','collaborator_disagreed')").bind(note,user,exits[2],exits[1]),
+        env.DB.prepare("INSERT INTO project_team_messages(id,project_id,sender_clerk_id,body) VALUES(?,?,?,?)").bind(crypto.randomUUID(),exits[1],user,message),
+        env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),exit.applicant_clerk_id,'Termination finalized','The initiator finalized the termination of your '+role.item_name+' role.','#project/'+exits[1]),
+        env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),user,'Role vacancy restored',qty+' position(s) for '+role.item_name+' are available again.','#project/'+exits[1])
+       ]);
+       return json({status:'completed',access_revoked:true,vacancy_restored:qty});
+      }
+      return json({error:'Choose agree, disagree, or finalize'},400);
      }
-     await env.DB.batch(statements);
-     return json({status:next,access_revoked:next==='completed'});
+     if(exit.request_type==='withdrawal'){
+      if(!isOwner)return json({error:'Only the initiator may review a withdrawal'},403);
+      if(exit.status!=='pending')return json({error:'Request no longer pending'},409);
+      if(!['approve','decline'].includes(b.decision))return json({error:'Invalid withdrawal decision'},400);
+      if(b.decision==='approve'){
+       const role=await env.DB.prepare("SELECT n.item_name,a.offered_quantity FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.status='approved'").bind(exit.application_id,exits[1]).first();
+       if(!role)return json({error:'Role is no longer approved'},409);
+       await env.DB.batch([
+        env.DB.prepare("UPDATE role_applications SET status='withdrawn',updated_at=datetime('now') WHERE id=? AND project_id=? AND status='approved'").bind(exit.application_id,exits[1]),
+        env.DB.prepare("UPDATE collabo_collaborator_exits SET status='completed',initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status='pending'").bind(note,user,exits[2],exits[1])
+       ]);
+       return json({status:'completed',access_revoked:true,vacancy_restored:Number(role.offered_quantity)||1});
+      }
+      await env.DB.prepare("UPDATE collabo_collaborator_exits SET status='declined',initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status='pending'").bind(note,user,exits[2],exits[1]).run();
+      return json({status:'declined',access_revoked:false});
+     }
+     return json({error:'Unsupported departure request type'},400);
     }
     return json({error:'Unsupported departure action'},405);
    }
