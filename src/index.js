@@ -702,7 +702,7 @@ export default {
      const rows=await env.DB.prepare('SELECT e.id,e.applicant_clerk_id,e.application_id,n.item_name AS role_title,e.request_type,e.status,e.reason,e.initiator_note,e.created_at,e.resolved_at FROM collabo_collaborator_exits e LEFT JOIN role_applications a ON a.id=e.application_id AND a.project_id=e.project_id LEFT JOIN project_needs n ON n.id=a.need_id WHERE e.project_id=? ORDER BY e.created_at DESC LIMIT 100').bind(exits[1]).all();
      const names={};
      if(isOwner&&env.CLERK_SECRET_KEY){
-      const participants=await env.DB.prepare("SELECT DISTINCT applicant_clerk_id FROM role_applications WHERE project_id=? AND status='approved'").bind(exits[1]).all();
+      const participants=await env.DB.prepare("SELECT applicant_clerk_id FROM role_applications WHERE project_id=? AND status='approved' UNION SELECT applicant_clerk_id FROM collabo_collaborator_exits WHERE project_id=?").bind(exits[1],exits[1]).all();
       await Promise.all((participants.results||[]).map(async a=>{
        const id=a.applicant_clerk_id;
        try{
