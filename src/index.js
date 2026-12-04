@@ -768,7 +768,7 @@ export default {
        if(exit.status!=='pending')return json({error:'You have already responded to this termination request'},409);
        const next=b.decision==='approve'?'collaborator_agreed':'collaborator_disagreed';
        await env.DB.prepare("UPDATE collabo_collaborator_exits SET status=?,initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status='pending'").bind(next,note,user,exits[2],exits[1]).run();
-       await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),project.owner_clerk_id,'Collaborator responded to termination',('The affected collaborator '+(b.decision==='approve'?'agreed':'disagreed')+'. The termination is awaiting your final decision.'+(note?' Note: '+note:''),'#project/'+exits[1])).run();
+       await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),project.owner_clerk_id,'Collaborator responded to termination','The affected collaborator '+(b.decision==='approve'?'agreed':'disagreed')+'. The termination is awaiting your final decision.'+(note?' Note: '+note:''),'#project/'+exits[1]).run();
        return json({status:next,finalization_required:true});
       }
       if(b.decision==='finalize'){
