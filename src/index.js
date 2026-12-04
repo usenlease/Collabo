@@ -776,11 +776,13 @@ export default {
        if(!['collaborator_agreed','collaborator_disagreed'].includes(exit.status))return json({error:'The collaborator must respond before you finalize termination'},409);
        const role=await env.DB.prepare("SELECT n.item_name,a.offered_quantity,a.need_id FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.applicant_clerk_id=? AND a.status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id).first();
        if(!role)return json({error:'Role is no longer approved'},409);
+       // role_applications.status is constrained by the original schema to pending/approved/declined.
+       // Mark the finalized role inactive using the supported declined state; the completed exit record preserves the termination history.
        const qty=Math.max(1,Number(role.offered_quantity)||1);
        const name='A collaborator';
        const message='System notice: '+name+' has been removed from '+role.item_name+'. '+qty+' position(s) are now available again under Collaborators / Resources Wanted.';
        await env.DB.batch([
-        env.DB.prepare("UPDATE role_applications SET status='withdrawn',updated_at=datetime('now') WHERE id=? AND project_id=? AND applicant_clerk_id=? AND status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id),
+        env.DB.prepare("UPDATE role_applications SET status='declined',updated_at=datetime('now') WHERE id=? AND project_id=? AND applicant_clerk_id=? AND status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id),
         env.DB.prepare("UPDATE collabo_collaborator_exits SET status='completed',initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status IN ('collaborator_agreed','collaborator_disagreed')").bind(note,user,exits[2],exits[1]),
         env.DB.prepare("INSERT INTO project_team_messages(id,project_id,sender_clerk_id,body) VALUES(?,?,?,?)").bind(crypto.randomUUID(),exits[1],user,message),
         env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),exit.applicant_clerk_id,'Termination finalized','The initiator finalized the termination of your '+role.item_name+' role.','#project/'+exits[1]),
@@ -798,7 +800,7 @@ export default {
        const role=await env.DB.prepare("SELECT n.item_name,a.offered_quantity FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.status='approved'").bind(exit.application_id,exits[1]).first();
        if(!role)return json({error:'Role is no longer approved'},409);
        await env.DB.batch([
-        env.DB.prepare("UPDATE role_applications SET status='withdrawn',updated_at=datetime('now') WHERE id=? AND project_id=? AND status='approved'").bind(exit.application_id,exits[1]),
+        env.DB.prepare("UPDATE role_applications SET status='declined',updated_at=datetime('now') WHERE id=? AND project_id=? AND status='approved'").bind(exit.application_id,exits[1]),
         env.DB.prepare("UPDATE collabo_collaborator_exits SET status='completed',initiator_note=?,resolved_by=?,resolved_at=datetime('now') WHERE id=? AND project_id=? AND status='pending'").bind(note,user,exits[2],exits[1])
        ]);
        return json({status:'completed',access_revoked:true,vacancy_restored:Number(role.offered_quantity)||1});
