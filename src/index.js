@@ -519,7 +519,7 @@ export default {
     const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('project_needs','role_applications')").all();
     const names=new Set(tables.results.map(t=>t.name));
     if(!names.has('project_needs'))return json({needs:[],requirements_available:false});
-    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved,MAX(0,n.quantity-COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0)) AS available FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,0 AS approved,n.quantity AS available FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
+    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
     const needs=await env.DB.prepare(sql).bind(needsRoute[1]).all();
     return json({needs:needs.results,requirements_available:true});
    }
@@ -696,11 +696,10 @@ export default {
     const isOwner=project.owner_clerk_id===user;
     const exists=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='collabo_collaborator_exits'").first();
     if(!exists)return json({error:'Apply collaborator exit database migration first',code:'EXIT_MIGRATION_REQUIRED'},503);
-    await env.DB.prepare('CREATE TABLE IF NOT EXISTS collabo_termination_responses (exit_id TEXT PRIMARY KEY, decision TEXT NOT NULL, note TEXT NOT NULL, responded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)').run();
     if(request.method==='GET'){
-     const member=await env.DB.prepare("SELECT 1 FROM role_applications a WHERE a.project_id=? AND a.applicant_clerk_id=? AND (a.status='approved' OR EXISTS (SELECT 1 FROM collabo_collaborator_exits e WHERE e.project_id=a.project_id AND e.application_id=a.id AND e.status='completed')) LIMIT 1").bind(exits[1],user).first();
-     if(!isOwner&&!member)return json({error:'Only current or recently departed project collaborators may view departure history'},403);
-     const rows=await env.DB.prepare('SELECT e.id,e.applicant_clerk_id,e.application_id,n.item_name AS role_title,e.request_type,e.status,e.reason,e.initiator_note,e.created_at,e.resolved_at,r.decision AS termination_response,r.note AS response_note,r.responded_at FROM collabo_collaborator_exits e LEFT JOIN collabo_termination_responses r ON r.exit_id=e.id LEFT JOIN role_applications a ON a.id=e.application_id AND a.project_id=e.project_id LEFT JOIN project_needs n ON n.id=a.need_id WHERE e.project_id=? ORDER BY CASE WHEN e.status=\'pending\' THEN 0 ELSE 1 END,e.created_at DESC LIMIT 100').bind(exits[1]).all();
+     const member=await env.DB.prepare("SELECT 1 FROM role_applications WHERE project_id=? AND applicant_clerk_id=? AND status='approved' LIMIT 1").bind(exits[1],user).first();
+     if(!isOwner&&!member)return json({error:'Only current project participants may view departure history'},403);
+     const rows=await env.DB.prepare('SELECT e.id,e.applicant_clerk_id,e.application_id,n.item_name AS role_title,e.request_type,e.status,e.reason,e.initiator_note,e.created_at,e.resolved_at FROM collabo_collaborator_exits e LEFT JOIN role_applications a ON a.id=e.application_id AND a.project_id=e.project_id LEFT JOIN project_needs n ON n.id=a.need_id WHERE e.project_id=? ORDER BY e.created_at DESC LIMIT 100').bind(exits[1]).all();
      const names={};
      if(isOwner&&env.CLERK_SECRET_KEY){
       const participants=await env.DB.prepare("SELECT DISTINCT applicant_clerk_id FROM role_applications WHERE project_id=? AND status='approved'").bind(exits[1]).all();
@@ -743,17 +742,7 @@ export default {
      if(note.length>2000)return json({error:'Review note too long'},400);
      const exit=await env.DB.prepare("SELECT applicant_clerk_id,application_id,status,request_type FROM collabo_collaborator_exits WHERE id=? AND project_id=?").bind(exits[2],exits[1]).first();
      if(!exit||exit.status!=='pending')return json({error:'Request no longer pending'},409);
-     if(exit.request_type==='termination'){
-      const response=await env.DB.prepare('SELECT decision FROM collabo_termination_responses WHERE exit_id=?').bind(exits[2]).first();
-      if(!isOwner){
-       if(exit.applicant_clerk_id!==user)return json({error:'Only the affected collaborator may respond'},403);
-       if(response)return json({error:'Response already recorded'},409);
-       if(b.decision==='decline'&&!note)return json({error:'Provide the dispute reason'},400);
-       await env.DB.batch([env.DB.prepare('INSERT INTO collabo_termination_responses(exit_id,decision,note) VALUES(?,?,?)').bind(exits[2],b.decision==='approve'?'accepted':'disputed',note),env.DB.prepare('INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),project.owner_clerk_id,'Termination response received',b.decision==='approve'?'Accepted — finalize termination':'Disputed — finalize termination; claims remain unresolved','#project/'+exits[1])]);
-       return json({status:'pending',termination_response:b.decision==='approve'?'accepted':'disputed'});
-      }
-      if(!response||b.decision!=='approve')return json({error:'Wait for collaborator response, then finalize termination'},409);
-     }else if(!isOwner)return json({error:'Only the initiator may review withdrawal'},403);
+     if(exit.request_type==='termination'?exit.applicant_clerk_id!==user:!isOwner)return json({error:'Only the designated recipient may respond'},403);
      const next=b.decision==='approve'?'completed':'declined';
      // Update only after the participant's status has been changed. D1 batch is atomic.
      const statements=[];
@@ -767,13 +756,12 @@ export default {
        const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(exit.applicant_clerk_id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});
        if(response.ok){const profile=await response.json();const first=String(profile.first_name||'').trim(),last=String(profile.last_name||'').trim();if(first&&last)name=first+' '+last;}
       }catch{}
-      const message='System notice: '+name+' has left the role of '+role.item_name+'. '+Number(role.offered_quantity||1)+' previously allocated position(s) released. The position is available for replacement bids. Any outstanding claims remain unresolved.';
+      const message='System notice: '+name+' has left the role of '+role.item_name+'. '+Number(role.offered_quantity||1)+' previously allocated position(s) released. The initiator can review replacement needs.';
       const messageId=exits[2];
       // Deterministic chat ID makes concurrent approvals fail atomically rather than duplicate alerts.
       statements.push(env.DB.prepare("INSERT INTO project_team_messages(id,project_id,sender_clerk_id,body) VALUES(?,?,?,?)").bind(messageId,exits[1],project.owner_clerk_id,message));
       statements.push(env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),recipient.id,CASE WHEN recipient.id=? THEN 'Role vacancy: replacement needed' ELSE 'Collaborator departure' END,?,? FROM (SELECT DISTINCT applicant_clerk_id AS id FROM role_applications WHERE project_id=? AND status='approved' UNION SELECT ? AS id) recipient").bind(project.owner_clerk_id,message,'#project/'+exits[1],exits[1],project.owner_clerk_id));
      }
-     if(next==='completed')statements.push(env.DB.prepare('INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),exit.applicant_clerk_id,'Departure finalized','Your role has been released. Outstanding claims are not waived.','#project/'+exits[1]));
      await env.DB.batch(statements);
      return json({status:next,access_revoked:next==='completed'});
     }
