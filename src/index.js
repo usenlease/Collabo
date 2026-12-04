@@ -523,6 +523,28 @@ export default {
     const needs=await env.DB.prepare(sql).bind(needsRoute[1]).all();
     return json({needs:needs.results,requirements_available:true});
    }
+   const editNeedRoute=/^\/api\/projects\/([a-f0-9-]{36})\/needs\/([a-f0-9-]{36})$/.exec(url.pathname);
+   if(editNeedRoute&&(request.method==='PATCH'||request.method==='DELETE')){
+    const project=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(editNeedRoute[1]).first();
+    if(!project)return json({error:'Project not found'},404);
+    if(project.owner_clerk_id!==user)return json({error:'Only the initiator can manage requested roles and resources'},403);
+    const need=await env.DB.prepare('SELECT id,item_name,quantity,details FROM project_needs WHERE id=? AND project_id=?').bind(editNeedRoute[2],editNeedRoute[1]).first();
+    if(!need)return json({error:'Requested role not found'},404);
+    const approved=await env.DB.prepare("SELECT COALESCE(SUM(offered_quantity),0) AS total FROM role_applications WHERE need_id=? AND project_id=? AND status='approved'").bind(need.id,editNeedRoute[1]).first();
+    const committed=Number(approved?.total||0);
+    if(request.method==='DELETE'){
+     if(committed>0)return json({error:'This role has approved collaborators. Finalize those commitments before deleting it.'},409);
+     await env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(need.id,editNeedRoute[1]).run();
+     return json({deleted:true});
+    }
+    const b=await body(request);
+    const item=clean(b?.item_name??need.item_name,120),details=clean(b?.details??need.details,1000);
+    const quantity=Number(b?.quantity??need.quantity);
+    if(!item||!Number.isInteger(quantity)||quantity<Math.max(1,committed)||quantity>10000)return json({error:'Enter a valid role name and quantity that preserves approved commitments'},400);
+    if(committed>0&&(item!==need.item_name||details!==String(need.details||'')))return json({error:'Role name and details are locked while collaborators are approved. You may adjust only the unfilled quantity.'},409);
+    await env.DB.prepare('UPDATE project_needs SET item_name=?,quantity=?,details=? WHERE id=? AND project_id=?').bind(item,quantity,details,need.id,editNeedRoute[1]).run();
+    return json({updated:true,approved:committed,available:quantity-committed});
+   }
    const addNeedsRoute=/^\/api\/projects\/([a-f0-9-]{36})\/needs$/.exec(url.pathname);
    if(addNeedsRoute&&request.method==='POST'){
     const p=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(addNeedsRoute[1]).first();
