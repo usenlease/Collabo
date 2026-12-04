@@ -601,7 +601,7 @@ const apps=appData.applications;
 // Create the project chat mount before departure history is positioned relative to it.
 // The chat is populated below only for the initiator or approved collaborators.
 let teamChatMount=document.getElementById('team-chat');
-if(!teamChatMount){teamChatMount=document.createElement('section');teamChatMount.id='team-chat';teamChatMount.className='team-chat';const projectCard=root.querySelector('article');if(projectCard)projectCard.appendChild(teamChatMount);}
+if(!teamChatMount){teamChatMount=document.createElement('section');teamChatMount.id='team-chat';teamChatMount.className='team-chat';}if(!teamChatMount.isConnected){const projectCard=root.querySelector('article');(projectCard||root).appendChild(teamChatMount);}
 // Participation management: withdrawal, termination and replacement review.
 const exitHost=document.createElement('section');exitHost.id='collabo-participation';exitHost.className='notice';
 const exitTab=document.createElement('details');exitTab.id='collabo-participation-tab';
@@ -610,7 +610,7 @@ const exitSummary=document.createElement('summary');exitSummary.textContent='Col
 exitSummary.style.cssText='cursor:pointer;padding:14px 16px;font-weight:700;color:#164b34;list-style-position:inside';
 exitTab.append(exitSummary,exitHost);
 exitHost.style.cssText='padding:0 14px 14px';
-document.getElementById('team-chat').insertAdjacentElement('beforebegin',exitTab);
+teamChatMount.insertAdjacentElement('beforebegin',exitTab);
 async function refreshExits(){
  let approved=apps.filter(a=>a.status==='approved');
  try{
@@ -666,7 +666,7 @@ if(p.is_owner){
  }
  loadInitiatorExits();
 }
-if(p.is_owner){const host=document.getElementById('applications');host.innerHTML=apps.filter(a=>a.status==='pending').map(a=>'<article data-application-status="'+esc(a.status)+'"><div class="application-title"><strong>'+esc(a.item_name)+'</strong><span class="application-status" data-status="'+esc(a.status)+'">'+esc(a.status==='declined'?'Rejected':a.status)+'</span></div><p><strong>Experience:</strong> '+esc(a.experience)+'</p><p><strong>Quantity:</strong> '+a.offered_quantity+' · <strong>Rate:</strong> '+esc(a.currency)+' '+a.rate_amount+' per '+esc(a.rate_period)+'</p>'+(a.message?'<p><strong>Message:</strong> '+esc(a.message)+'</p>':'')+(a.status==='pending'?'<button data-decision="approved" data-app="'+esc(a.id)+'">Approve</button> <button data-decision="declined" data-app="'+esc(a.id)+'">Decline</button>':'')+'</article>').join('')||'<p>No applications awaiting your decision.</p>';host.querySelectorAll('[data-decision]').forEach(btn=>btn.onclick=async()=>{
+if(p.is_owner){let host=document.getElementById('applications');if(!host){host=document.createElement('section');host.id='applications';host.className='notice';root.append(host)}host.innerHTML='<h3>Applications awaiting your decision</h3>'+apps.filter(a=>a.status==='pending').map(a=>'<article data-application-status="'+esc(a.status)+'"><div class="application-title"><strong>'+esc(a.item_name)+'</strong><span class="application-status" data-status="'+esc(a.status)+'">'+esc(a.status==='declined'?'Rejected':a.status)+'</span></div><p><strong>Experience:</strong> '+esc(a.experience)+'</p><p><strong>Quantity:</strong> '+a.offered_quantity+' · <strong>Rate:</strong> '+esc(a.currency)+' '+a.rate_amount+' per '+esc(a.rate_period)+'</p>'+(a.message?'<p><strong>Message:</strong> '+esc(a.message)+'</p>':'')+(a.status==='pending'?'<button data-decision="approved" data-app="'+esc(a.id)+'">Approve</button> <button data-decision="declined" data-app="'+esc(a.id)+'">Decline</button>':'')+'</article>').join('')||'<p>No applications awaiting your decision.</p>';host.querySelectorAll('[data-decision]').forEach(btn=>btn.onclick=async()=>{
  const action=btn.dataset.decision;
  const card=btn.closest('article');
  const buttons=card?.querySelectorAll('[data-decision]')||[];
@@ -687,7 +687,7 @@ if(p.is_owner){const host=document.getElementById('applications');host.innerHTML
   }else alert(err.message);
  }
 })}else {
- const host=document.getElementById('my-applications');
+ let host=document.getElementById('my-applications');if(!host){const section=document.createElement('section');section.className='notice';section.id='private-application-status';section.innerHTML='<h3>My approved roles</h3>';root.append(section);host=document.createElement('div');host.id='my-applications';section.append(host)}
  const approvedOwnApps=apps.filter(a=>a.status==='approved');
  const privateSection=document.getElementById('private-application-status');
  if(privateSection)privateSection.hidden=!approvedOwnApps.length;
