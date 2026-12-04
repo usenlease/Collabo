@@ -676,6 +676,23 @@ if(p.is_owner){const host=document.getElementById('applications');host.innerHTML
  const privateSection=document.getElementById('private-application-status');
  if(privateSection)privateSection.hidden=!approvedOwnApps.length;
  host.innerHTML=approvedOwnApps.map(a=>'<div class="my-role-status" data-status="'+esc(a.status)+'"><strong>'+esc(a.item_name)+'</strong> <span class="my-role-badge">'+esc(a.status==='declined'?'Declined':a.status==='approved'?'Approved':a.status==='pending'?'Pending':a.status)+'</span> <span>Bid: $'+Number(a.rate_amount).toFixed(2)+' / '+esc(a.rate_period)+'</span>'+(a.status==='pending'?'<form class="edit-bid-form" data-application="'+esc(a.id)+'"><label>Revise your bid ($ USD) <input name="rate_amount" type="number" min="0" step="0.01" required value="'+Number(a.rate_amount).toFixed(2)+'"></label><button type="submit">Save revised bid</button><small role="status"></small></form>':'')+'</div>').join('');
+ (async()=>{
+  try{
+   const exitData=await api('/projects/'+match[1]+'/collaborator-exits');
+   const requests=exitData.exits||[];
+   approvedOwnApps.forEach(app=>{
+    const req=requests.find(x=>x.application_id===app.id&&x.request_type==='termination'&&['pending','collaborator_agreed','collaborator_disagreed'].includes(x.status));
+    if(!req)return;
+    const card=[...host.querySelectorAll('.my-role-status')].find(el=>el.textContent.includes(app.item_name));
+    if(!card)return;
+    const panel=document.createElement('div');panel.className='termination-response';panel.style.cssText='margin-top:10px;padding:12px;border:1px solid #d97706;border-radius:9px;background:#fff8e8';
+    const agreed=req.status==='collaborator_agreed',disagreed=req.status==='collaborator_disagreed';
+    panel.innerHTML='<strong>Initiator requested termination</strong><p>'+(agreed?'You agreed. Waiting for the initiator’s final decision.':disagreed?'You disagreed. The initiator will make the final decision.':'Please record your response. The initiator makes the final decision.')+'</p>'+(!agreed&&!disagreed?'<button type="button" data-response="approve">Agree</button> <button type="button" data-response="decline">Disagree</button>':'');
+    card.append(panel);
+    panel.querySelectorAll('[data-response]').forEach(btn=>btn.onclick=async()=>{btn.disabled=true;try{await api('/projects/'+match[1]+'/collaborator-exits/'+req.id,{method:'PATCH',body:JSON.stringify({decision:btn.dataset.response,note:''})});activePage='';await route()}catch(err){panel.querySelector('p').textContent=err.message;btn.disabled=false}});
+   });
+  }catch(err){console.warn('Unable to load termination response controls',err)}
+ })();
  host.querySelectorAll('.edit-bid-form').forEach(form=>form.addEventListener('submit',async e=>{
   e.preventDefault();const button=form.querySelector('button'),status=form.querySelector('[role="status"]');button.disabled=true;status.textContent='Saving…';
   try{
