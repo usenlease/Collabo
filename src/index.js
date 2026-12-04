@@ -621,7 +621,21 @@ export default {
     const ready=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('role_applications','project_needs')").all();
     if(ready.results.length<2)return json({applications:[],is_owner:owner,applications_available:false});
     const rows=await env.DB.prepare("SELECT a.id,a.need_id,n.item_name,a.applicant_clerk_id,a.experience,a.offered_quantity,a.rate_amount,a.currency,a.rate_period,a.message,a.status,a.created_at FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.project_id=? AND (?=1 OR (a.applicant_clerk_id=? AND a.status='approved')) ORDER BY a.created_at DESC").bind(rolesRoute[1],owner?1:0,user).all();
-    return json({applications:rows.results,is_owner:owner});
+    let applications=rows.results||[];
+    // Contact details are returned only to the authenticated project initiator.
+    if(owner&&env.CLERK_SECRET_KEY){
+     applications=await Promise.all(applications.map(async application=>{
+      try{
+       const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(application.applicant_clerk_id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});
+       if(!response.ok)return {...application,applicant_name:'Name unavailable',applicant_email:'Email unavailable',applicant_phone:'Phone unavailable'};
+       const profile=await response.json();
+       const email=(profile.email_addresses||[]).find(x=>x.id===profile.primary_email_address_id)?.email_address||(profile.email_addresses||[])[0]?.email_address||'Email unavailable';
+       const phone=(profile.phone_numbers||[]).find(x=>x.id===profile.primary_phone_number_id)?.phone_number||(profile.phone_numbers||[])[0]?.phone_number||'Phone unavailable';
+       return {...application,applicant_name:[profile.first_name,profile.last_name].filter(Boolean).join(' ')||'Name unavailable',applicant_email:email,applicant_phone:phone};
+      }catch{return {...application,applicant_name:'Name unavailable',applicant_email:'Email unavailable',applicant_phone:'Phone unavailable'}}
+     }));
+    }
+    return json({applications,is_owner:owner});
    }
    const decision=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications\/([a-f0-9-]{36})$/.exec(url.pathname);
    if(decision&&request.method==='PUT'){
