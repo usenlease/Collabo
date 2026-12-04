@@ -739,7 +739,7 @@ export default {
      const names={};
      if(isOwner&&env.CLERK_SECRET_KEY){
       const participants=[...new Set([...(rows.results||[]).map(x=>x.applicant_clerk_id),...(await env.DB.prepare("SELECT DISTINCT applicant_clerk_id FROM role_applications WHERE project_id=? AND status='approved'").bind(exits[1]).all()).results.map(x=>x.applicant_clerk_id)].filter(Boolean)).map(applicant_clerk_id=>({applicant_clerk_id}));
-      await Promise.all((participants.results||[]).map(async a=>{
+      await Promise.all(participants.map(async a=>{
        const id=a.applicant_clerk_id;
        try{
         const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});
