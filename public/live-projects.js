@@ -657,7 +657,13 @@ if(p.is_owner){const host=document.getElementById('applications');host.innerHTML
  const approvedOwnApps=apps.filter(a=>a.status==='approved');
  const privateSection=document.getElementById('private-application-status');
  if(privateSection)privateSection.hidden=!approvedOwnApps.length;
- host.innerHTML=approvedOwnApps.map(a=>'<div class="my-role-status" data-status="'+esc(a.status)+'"><strong>'+esc(a.item_name)+'</strong> <span class="my-role-badge">'+esc(a.status==='declined'?'Declined':a.status==='approved'?'Approved':a.status==='pending'?'Pending':a.status)+'</span> <span>Bid: $'+Number(a.rate_amount).toFixed(2)+' / '+esc(a.rate_period)+'</span>'+(a.status==='pending'?'<form class="edit-bid-form" data-application="'+esc(a.id)+'"><label>Revise your bid ($ USD) <input name="rate_amount" type="number" min="0" step="0.01" required value="'+Number(a.rate_amount).toFixed(2)+'"></label><button type="submit">Save revised bid</button><small role="status"></small></form>':'')+'</div>').join('');
+ host.innerHTML=approvedOwnApps.map(a=>'<div class="my-role-status" data-application="'+esc(a.id)+'" data-status="'+esc(a.status)+'"><strong>'+esc(a.item_name)+'</strong> <span class="my-role-badge">'+esc(a.status==='declined'?'Declined':a.status==='approved'?'Approved':a.status==='pending'?'Pending':a.status)+'</span> <span>Bid: $'+Number(a.rate_amount).toFixed(2)+' / '+esc(a.rate_period)+'</span>'+(a.status==='pending'?'<form class="edit-bid-form" data-application="'+esc(a.id)+'"><label>Revise your bid ($ USD) <input name="rate_amount" type="number" min="0" step="0.01" required value="'+Number(a.rate_amount).toFixed(2)+'"></label><button type="submit">Save revised bid</button><small role="status"></small></form>':'')+'</div>').join('');
+ // Hide roles after the initiator has finalized the departure.
+ api('/projects/'+match[1]+'/collaborator-exits').then(result=>{
+  const departed=new Set((result.exits||[]).filter(x=>x.status==='completed'&&x.application_id).map(x=>x.application_id));
+  host.querySelectorAll('.my-role-status[data-application]').forEach(card=>{if(departed.has(card.dataset.application))card.remove()});
+  if(privateSection)privateSection.hidden=!host.querySelector('.my-role-status');
+ }).catch(()=>{});
  host.querySelectorAll('.edit-bid-form').forEach(form=>form.addEventListener('submit',async e=>{
   e.preventDefault();const button=form.querySelector('button'),status=form.querySelector('[role="status"]');button.disabled=true;status.textContent='Saving…';
   try{
