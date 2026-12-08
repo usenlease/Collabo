@@ -524,19 +524,42 @@ export default {
     return json({needs:needs.results,requirements_available:true});
    }
    const addNeedsRoute=/^\/api\/projects\/([a-f0-9-]{36})\/needs$/.exec(url.pathname);
-   if(addNeedsRoute&&request.method==='POST'){
-    const p=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(addNeedsRoute[1]).first();
+   if(addNeedsRoute&&['POST','PUT'].includes(request.method)){
+    const id=addNeedsRoute[1];
+    const p=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(id).first();
     if(!p)return json({error:'Project not found'},404);
-    if(p.owner_clerk_id!==user)return json({error:'Only the Initiator can restore roles'},403);
+    if(p.owner_clerk_id!==user)return json({error:'Only the Initiator can edit roles'},403);
     const b=await body(request);
     const needs=Array.isArray(b?.needs)?b.needs:[];
     if(!needs.length||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000))return json({error:'Enter 1–10 valid roles and quantities'},400);
     const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
     if(!table)return json({error:'Role database setup is incomplete'},503);
-    const existing=await env.DB.prepare('SELECT COUNT(*) AS count FROM project_needs WHERE project_id=?').bind(addNeedsRoute[1]).first();
-    if(existing.count>0)return json({error:'This project already has saved roles; existing roles were not changed'},409);
-    await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),addNeedsRoute[1],i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000))));
-    return json({saved:true,role_count:needs.length},201);
+    const existing=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
+    if(request.method==='POST'){
+     if(existing.length)return json({error:'This project already has saved roles; existing roles were not changed'},409);
+     await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000))));
+     return json({saved:true,role_count:needs.length},201);
+    }
+    const appsTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='role_applications'").first();
+    const applications=appsTable?(await env.DB.prepare('SELECT need_id,status,COALESCE(SUM(CASE WHEN status=\'approved\' THEN offered_quantity ELSE 0 END),0) AS approved FROM role_applications WHERE project_id=? GROUP BY need_id').bind(id).all()).results:[];
+    const byNeed=new Map(applications.map(a=>[a.need_id,a]));
+    const submittedIds=new Set(needs.map(n=>n.id).filter(Boolean));
+    for(const old of existing){
+     const a=byNeed.get(old.id);
+     if(!submittedIds.has(old.id)&&a)return json({error:'A role with submitted applications cannot be removed. Keep it and update its details instead.'},409);
+     const next=needs.find(n=>n.id===old.id);
+     if(next&&a&&next.quantity<Number(a.approved||0))return json({error:'Required quantity cannot be lower than the already approved quantity for '+old.item_name+'.'},409);
+    }
+    for(const n of needs)if(n.id&&!existing.some(old=>old.id===n.id))return json({error:'One of the role records is invalid. Refresh and try again.'},400);
+    const statements=[];
+    for(let i=0;i<needs.length;i++){
+     const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
+     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.id,id));
+     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details));
+    }
+    for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
+    await env.DB.batch(statements);
+    return json({saved:true,role_count:needs.length});
    }
    if(url.pathname==='/api/notifications'&&request.method==='GET'){
     const rows=await env.DB.prepare("SELECT id,title,message,link,created_at,read_at FROM user_notifications WHERE recipient_clerk_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(user).all();
