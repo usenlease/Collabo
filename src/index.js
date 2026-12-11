@@ -114,7 +114,7 @@ export default {
   if(request.method==='GET' && publicDetail){
     try {await ensureCollaboSerials(env.DB);const p=await env.DB.prepare("SELECT p.id,p.title,p.description,p.category,p.location,p.collaboration_mode,p.collabo_type,p.status,p.created_at,s.serial,s.posting_country FROM projects p JOIN collabo_serials s ON s.project_id=p.id WHERE p.id=? AND p.status='open'").bind(publicDetail[1]).first();if(!p)return json({error:'Project not found'},404);
       const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
-      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
+      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details,rate_amount,currency,rate_period FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
       return json({project:{...p,collabo_number:collaboNumber(p.serial,p.posting_country,p.location),serial:undefined,posting_country:undefined},needs});
     }catch{return json({error:'Project preview temporarily unavailable'},503)}
   }
