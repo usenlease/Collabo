@@ -116,7 +116,10 @@ export default {
   if(request.method==='GET' && publicDetail){
     try {await ensureCollaboSerials(env.DB);const p=await env.DB.prepare("SELECT p.id,p.title,p.description,p.category,p.location,p.collaboration_mode,p.collabo_type,p.status,p.created_at,s.serial,s.posting_country FROM projects p JOIN collabo_serials s ON s.project_id=p.id WHERE p.id=? AND p.status='open'").bind(publicDetail[1]).first();if(!p)return json({error:'Project not found'},404);
       const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
-      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
+      const needColumns=table?new Set((await env.DB.prepare('PRAGMA table_info(project_needs)').all()).results.map(c=>c.name)):new Set();
+      const docRequired=needColumns.has('documents_required')?'n.documents_required':'0 AS documents_required';
+      const docList=needColumns.has('documents_list')?'n.documents_list':"'' AS documents_list";
+      const needs=table?(await env.DB.prepare("SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,"+docRequired+","+docList+",COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position").bind(p.id).all()).results:[];
       return json({project:{...p,collabo_number:collaboNumber(p.serial,p.posting_country,p.location),serial:undefined,posting_country:undefined},needs});
     }catch{return json({error:'Project preview temporarily unavailable'},503)}
   }
