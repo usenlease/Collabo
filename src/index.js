@@ -868,6 +868,22 @@ export default {
     const present=new Set(active.results.map(x=>x.user_id));
     return json({joined:members.length,collaborators_joined:members.length-1,active:members.filter(x=>present.has(x.id)).map(x=>({role:x.role,label:x.role==='initiator'?'Initiator':x.label,id:x.id})),you:user});
    }
+   const chatRead=/^\/api\/projects\/([a-f0-9-]{36})\/team-messages\/read$/.exec(url.pathname);
+   if(chatRead&&request.method==='POST'){
+    const project=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(chatRead[1]).first();
+    if(!project)return json({error:'Project not found'},404);
+    if(project.owner_clerk_id!==user){
+     const member=await env.DB.prepare("SELECT 1 FROM role_applications WHERE project_id=? AND applicant_clerk_id=? AND status='approved' LIMIT 1").bind(chatRead[1],user).first();
+     if(!member)return json({error:'Only approved Collabo participants can mark messages read'},403);
+    }
+    const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_team_message_reads'").first();
+    if(!table)return json({error:'Unread message tracking is not yet installed',code:'CHAT_READ_STATE_NOT_INSTALLED'},503);
+    const payload=await body(request),ids=Array.isArray(payload?.message_ids)?[...new Set(payload.message_ids)].filter(id=>typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)).slice(0,100):[];
+    if(!ids.length)return json({read:0});
+    const statements=ids.map(id=>env.DB.prepare('INSERT OR IGNORE INTO project_team_message_reads(project_id,message_id,user_id) SELECT ?,id,? FROM project_team_messages WHERE id=? AND project_id=? AND sender_clerk_id<>?').bind(chatRead[1],user,id,chatRead[1],user));
+    await env.DB.batch(statements);
+    return json({read:ids.length});
+   }
    const editChat=/^\/api\/projects\/([a-f0-9-]{36})\/team-messages\/([a-f0-9-]{36})$/.exec(url.pathname);
    if(editChat&&request.method==='PATCH'){
     const p=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(editChat[1]).first();
@@ -905,9 +921,10 @@ export default {
     // Production D1 databases may not yet have the reply/edit columns.
     const chatColumns=new Set((await env.DB.prepare('PRAGMA table_info(project_team_messages)').all()).results.map(c=>c.name));
     const hasReply=chatColumns.has('reply_to_id'),hasEdited=chatColumns.has('edited_at');
+    const readTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_team_message_reads'").first();
     if(request.method==='GET'){
      const first=url.searchParams.get('first')==='1';
-     const rows=await env.DB.prepare(`SELECT m.id,m.sender_clerk_id,m.body,m.created_at,${hasEdited?'m.edited_at':'NULL AS edited_at'},(m.sender_clerk_id=? AND m.id=(SELECT recent.id FROM project_team_messages recent WHERE recent.project_id=m.project_id AND recent.sender_clerk_id=m.sender_clerk_id ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)) AS can_edit,${hasReply?'m.reply_to_id, parent.body AS reply_body,parent.sender_clerk_id AS reply_sender_clerk_id':'NULL AS reply_to_id,NULL AS reply_body,NULL AS reply_sender_clerk_id'},CASE WHEN m.sender_clerk_id=? THEN 'Initiator' ELSE COALESCE((SELECT GROUP_CONCAT(role_name, ', ') FROM (SELECT DISTINCT n.item_name AS role_name FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.project_id=m.project_id AND a.applicant_clerk_id=m.sender_clerk_id AND a.status='approved' ORDER BY n.item_name)), 'Collaborator') END AS sender_role FROM project_team_messages m ${hasReply?'LEFT JOIN project_team_messages parent ON parent.id=m.reply_to_id AND parent.project_id=m.project_id AND datetime(parent.created_at)>=datetime(?)':''} WHERE m.project_id=? AND datetime(m.created_at)>=datetime(?) ORDER BY m.created_at ${first?'ASC':'DESC'},m.id ${first?'ASC':'DESC'} LIMIT 100`).bind(...(hasReply?[user,p.owner_clerk_id,joinedAt,chat[1],joinedAt]:[user,p.owner_clerk_id,chat[1],joinedAt])).all();
+     const rows=await env.DB.prepare(`SELECT m.id,m.sender_clerk_id,m.body,m.created_at,${hasEdited?'m.edited_at':'NULL AS edited_at'},${readTable?"CASE WHEN m.sender_clerk_id=? OR r.message_id IS NOT NULL THEN 1 ELSE 0 END":"1"} AS is_read,(m.sender_clerk_id=? AND m.id=(SELECT recent.id FROM project_team_messages recent WHERE recent.project_id=m.project_id AND recent.sender_clerk_id=m.sender_clerk_id ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)) AS can_edit,${hasReply?'m.reply_to_id, parent.body AS reply_body,parent.sender_clerk_id AS reply_sender_clerk_id':'NULL AS reply_to_id,NULL AS reply_body,NULL AS reply_sender_clerk_id'},CASE WHEN m.sender_clerk_id=? THEN 'Initiator' ELSE COALESCE((SELECT GROUP_CONCAT(role_name, ', ') FROM (SELECT DISTINCT n.item_name AS role_name FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.project_id=m.project_id AND a.applicant_clerk_id=m.sender_clerk_id AND a.status='approved' ORDER BY n.item_name)), 'Collaborator') END AS sender_role FROM project_team_messages m ${readTable?'LEFT JOIN project_team_message_reads r ON r.project_id=m.project_id AND r.message_id=m.id AND r.user_id=?':''} ${hasReply?'LEFT JOIN project_team_messages parent ON parent.id=m.reply_to_id AND parent.project_id=m.project_id AND datetime(parent.created_at)>=datetime(?)':''} WHERE m.project_id=? AND datetime(m.created_at)>=datetime(?) ORDER BY m.created_at ${first?'ASC':'DESC'},m.id ${first?'ASC':'DESC'} LIMIT 100`).bind(...[...(readTable?[user]:[]),user,...(readTable?[user]:[]),...(hasReply?[joinedAt]:[]),chat[1],joinedAt]).all();
      // Resolve sender names from verified Clerk profiles; never expose Clerk user IDs in the UI.
      const messages=first?rows.results:rows.results.reverse();
      const senderIds=[...new Set(messages.flatMap(m=>[m.sender_clerk_id,m.reply_sender_clerk_id]).filter(Boolean))];
