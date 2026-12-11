@@ -521,7 +521,10 @@ export default {
     const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('project_needs','role_applications')").all();
     const names=new Set(tables.results.map(t=>t.name));
     if(!names.has('project_needs'))return json({needs:[],requirements_available:false});
-    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,n.documents_list,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,n.documents_list,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
+    const needColumns=new Set((await env.DB.prepare('PRAGMA table_info(project_needs)').all()).results.map(c=>c.name));
+    const documentsRequired=needColumns.has('documents_required')?'n.documents_required':'0 AS documents_required';
+    const documentsList=needColumns.has('documents_list')?'n.documents_list':"'' AS documents_list";
+    const sql="SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,"+documentsRequired+","+documentsList+","+(names.has('role_applications')?"COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0)":"0")+" AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
     const needs=await env.DB.prepare(sql).bind(needsRoute[1]).all();
     return json({needs:needs.results,requirements_available:true});
    }
@@ -678,7 +681,10 @@ export default {
     const ready=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('role_applications','project_needs')").all();
     if(ready.results.length<2)return json({applications:[],is_owner:owner,applications_available:false});
     const rows=await env.DB.prepare("SELECT a.id,a.need_id,n.item_name,a.applicant_clerk_id,a.experience,a.offered_quantity,a.rate_amount,a.currency,a.rate_period,a.message,a.status,a.created_at,n.documents_required FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.project_id=? AND (?=1 OR (a.applicant_clerk_id=? AND a.status='approved')) ORDER BY a.created_at DESC").bind(rolesRoute[1],owner?1:0,user).all();
-    let applications=rows.results||[];if(owner){applications=await Promise.all(applications.map(async a=>({...a,documents:(await env.DB.prepare('SELECT id,file_name,content_type,size_bytes,created_at FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=? ORDER BY created_at').bind(rolesRoute[1],a.need_id,a.applicant_clerk_id).all()).results.map(d=>({...d,url:'/api/projects/'+rolesRoute[1]+'/role-applications/documents/'+d.id}))})));}
+    let applications=rows.results||[];
+    const documentTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='role_application_documents'").first();
+    if(owner&&documentTable){applications=await Promise.all(applications.map(async a=>({...a,documents:(await env.DB.prepare('SELECT id,file_name,content_type,size_bytes,created_at FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=? ORDER BY created_at').bind(rolesRoute[1],a.need_id,a.applicant_clerk_id).all()).results.map(d=>({...d,url:'/api/projects/'+rolesRoute[1]+'/role-applications/documents/'+d.id}))})));}
+    else if(owner){applications=applications.map(a=>({...a,documents:[]}));}
     // Contact details are returned only to the authenticated project initiator.
     if(owner&&env.CLERK_SECRET_KEY){
      applications=await Promise.all(applications.map(async application=>{
