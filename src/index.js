@@ -29,6 +29,8 @@ async function identity(request, env) {
 }
 async function body(request){try{return await request.json()}catch{return null}}
 const clean=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+const documentNames=value=>{const values=Array.isArray(value)?value:(typeof value==='string'?value.split(/[,;\r\n]+/):[]);return values.map(v=>clean(v,100)).filter(Boolean)};
+const invalidDocumentRequirements=needs=>needs.some(n=>{if(!n?.documents_required)return false;const names=documentNames(n.documents_list);return names.length<1||names.length>5||new Set(names.map(x=>x.toLowerCase())).size!==names.length});
 // Public-facing serials are independent of project titles and immutable UUIDs.
 // AUTOINCREMENT prevents reuse after deletion; UNIQUE prevents duplicate assignments.
 async function ensureCollaboSerials(db){
@@ -432,7 +434,7 @@ export default {
    }
    if(url.pathname==='/api/projects'&&request.method==='POST'){
     const b=await body(request);if(!b||typeof b.title!=='string'||b.title.trim().length<3||b.title.length>160)return json({error:'Title must be 3–160 characters'},400);
-    const needs=Array.isArray(b.needs)?b.needs:[];if(needs.length<1||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000))return json({error:'Add 1–10 collaborator or resource requirements'},400);
+    const needs=Array.isArray(b.needs)?b.needs:[];if(needs.length<1||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000))return json({error:'Add 1–10 collaborator or resource requirements'},400);if(invalidDocumentRequirements(needs))return json({error:'For every role requiring documents, list 1–5 unique document names.'},400);
     const mode=['Local','Remote','Hybrid'].includes(b.collaboration_mode)?b.collaboration_mode:'Hybrid';
     if(Number(b.picture_count||0)>0&&!env.PROJECT_PICTURES)return json({error:'Picture storage is not configured. Publishing was stopped before creating another incomplete project.',code:'PICTURE_STORAGE_UNAVAILABLE'},503);
     const needsTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
@@ -443,7 +445,7 @@ export default {
     if(existing){if(existing.owner_clerk_id!==user)return json({error:'Project identifier conflict'},409);await ensureCollaboSerials(env.DB);const serial=await env.DB.prepare('SELECT serial,posting_country FROM collabo_serials WHERE project_id=?').bind(id).first();return json({id,collabo_number:collaboNumber(serial?.serial,serial?.posting_country,b.location),already_published:true},200)}
     const type=b.collabo_type==='hiring'?'hiring':'partnership';
     const statements=[env.DB.prepare('INSERT INTO projects(id,owner_clerk_id,title,description,category,location,collaboration_mode,collabo_type) VALUES(?,?,?,?,?,?,?,?)').bind(id,user,clean(b.title,160),clean(b.description,5000),clean(b.category,80)||'Other',clean(b.location,160),mode,type)];
-    for(let i=0;i<needs.length;i++)statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(needs[i].item_name,120),needs[i].quantity,clean(needs[i].details,1000),needs[i].documents_required?1:0,clean(Array.isArray(needs[i].documents_list)?needs[i].documents_list.join(', '):'',500)));
+    for(let i=0;i<needs.length;i++)statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(needs[i].item_name,120),needs[i].quantity,clean(needs[i].details,1000),needs[i].documents_required?1:0,documentNames(needs[i].documents_list).join(', ')));
     await env.DB.batch(statements);
     await ensureCollaboSerials(env.DB);
     await env.DB.prepare('UPDATE collabo_serials SET posting_country=? WHERE project_id=? AND posting_country IS NULL').bind(locationCountry(b.location),id).run();
@@ -531,7 +533,7 @@ export default {
     if(p.owner_clerk_id!==user)return json({error:'Only the Initiator can edit roles'},403);
     const b=await body(request);
     const needs=Array.isArray(b?.needs)?b.needs:[];
-    if(!needs.length||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000||(n.rate_amount!==null&&n.rate_amount!==undefined&&(!Number.isFinite(Number(n.rate_amount))||Number(n.rate_amount)<0))||!['hour','day','month','project','item'].includes(n.rate_period||'project')))return json({error:'Enter 1–10 valid roles, quantities and payment terms'},400);
+    if(!needs.length||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000||(n.rate_amount!==null&&n.rate_amount!==undefined&&(!Number.isFinite(Number(n.rate_amount))||Number(n.rate_amount)<0))||!['hour','day','month','project','item'].includes(n.rate_period||'project')))return json({error:'Enter 1–10 valid roles, quantities and payment terms'},400);if(invalidDocumentRequirements(needs))return json({error:'For every role requiring documents, list 1–5 unique document names.'},400);
     const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
     if(!table)return json({error:'Role database setup is incomplete'},503);
     const existing=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
@@ -554,8 +556,8 @@ export default {
     const statements=[];
     for(let i=0;i<needs.length;i++){
      const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
-     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=?,documents_list=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,clean(Array.isArray(n.documents_list)?n.documents_list.join(', '):'',500),n.id,id));
-     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,clean(Array.isArray(n.documents_list)?n.documents_list.join(', '):'',500)));
+     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=?,documents_list=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', '),n.id,id));
+     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', ')));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
     await env.DB.batch(statements);
@@ -613,17 +615,23 @@ export default {
     const project=await env.DB.prepare('SELECT owner_clerk_id,status FROM projects WHERE id=?').bind(projectId).first();
     if(!project||project.status!=='open'||project.owner_clerk_id===user)return json({error:'Document upload is unavailable'},403);
     if(!env.PROJECT_PICTURES)return json({error:'Secure document storage is not configured'},503);
-    const need=await env.DB.prepare('SELECT id,documents_required FROM project_needs WHERE id=? AND project_id=?').bind(needId,projectId).first();
+    const need=await env.DB.prepare('SELECT id,documents_required,documents_list FROM project_needs WHERE id=? AND project_id=?').bind(needId,projectId).first();
     if(!need||!need.documents_required)return json({error:'This role does not request supporting documents'},400);
-    const count=await env.DB.prepare('SELECT COUNT(*) AS total FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(projectId,needId,user).first();
-    if(Number(count?.total||0)>=5)return json({error:'Maximum of 5 documents per role application'},400);
+    let label='';try{label=clean(decodeURIComponent(request.headers.get('x-document-label')||''),100)}catch{return json({error:'Invalid document label'},400)}const requiredNames=documentNames(need.documents_list);
+    if(!label||!requiredNames.includes(label))return json({error:'Upload a file for one of the exact documents requested by the Initiator.'},400);
+    const priorDocs=await env.DB.prepare('SELECT id,object_key,file_name FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(projectId,needId,user).all();
+    for(const old of priorDocs.results||[])if(!requiredNames.some(name=>old.file_name.startsWith(name+' — '))){await env.DB.prepare('DELETE FROM role_application_documents WHERE id=?').bind(old.id).run();if(old.object_key)await env.PROJECT_PICTURES.delete(old.object_key)}
+    const activeDocs=(priorDocs.results||[]).filter(d=>requiredNames.some(name=>d.file_name.startsWith(name+' — ')));
+    const existingForLabel=activeDocs.find(d=>d.file_name.startsWith(label+' — '));
+    if(!existingForLabel&&activeDocs.length>=5)return json({error:'Maximum of 5 documents per role application'},400);
     const type=request.headers.get('content-type')||'',allowed=['application/pdf','image/jpeg','image/png','image/webp','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
     if(!allowed.includes(type))return json({error:'Upload PDF, JPG, PNG, WebP, DOC or DOCX files'},415);
     const bytes=await request.arrayBuffer();if(!bytes.byteLength||bytes.byteLength>10*1024*1024)return json({error:'Each document must be 10 MB or smaller'},413);
-    const id=crypto.randomUUID(),name=decodeURIComponent(request.headers.get('x-file-name')||'document').replace(/[\\/\\\\]/g,'_').slice(0,180),key='role-documents/'+projectId+'/'+needId+'/'+user+'/'+id;
+    const id=existingForLabel?.id||crypto.randomUUID();let originalName='document';try{originalName=decodeURIComponent(request.headers.get('x-file-name')||'document')}catch{}originalName=originalName.replace(/[\/\\"]/g,'_').replace(/[\u0000-\u001f\u007f]/g,'_').replace(/[<>]/g,'_').slice(0,150);const name=label+' — '+originalName,key='role-documents/'+projectId+'/'+needId+'/'+user+'/'+id+'-'+crypto.randomUUID();
     await env.PROJECT_PICTURES.put(key,bytes,{httpMetadata:{contentType:type}});
-    await env.DB.prepare('INSERT INTO role_application_documents(id,project_id,need_id,applicant_clerk_id,object_key,file_name,content_type,size_bytes) VALUES(?,?,?,?,?,?,?,?)').bind(id,projectId,needId,user,key,name,type,bytes.byteLength).run();
-    return json({uploaded:true,id,file_name:name},201);
+    if(existingForLabel){await env.DB.prepare('UPDATE role_application_documents SET object_key=?,file_name=?,content_type=?,size_bytes=?,created_at=datetime(\'now\') WHERE id=?').bind(key,name,type,bytes.byteLength,id).run();if(existingForLabel.object_key)await env.PROJECT_PICTURES.delete(existingForLabel.object_key)}
+    else await env.DB.prepare('INSERT INTO role_application_documents(id,project_id,need_id,applicant_clerk_id,object_key,file_name,content_type,size_bytes) VALUES(?,?,?,?,?,?,?,?)').bind(id,projectId,needId,user,key,name,type,bytes.byteLength).run();
+    return json({uploaded:true,id,file_name:name,document_label:label},201);
    }
    const roleDocumentDownload=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications\/documents\/([a-f0-9-]{36})$/.exec(url.pathname);
    if(roleDocumentDownload&&request.method==='GET'){
@@ -649,8 +657,8 @@ export default {
     const firstName=String(applicantProfile.first_name||'').trim(),lastName=String(applicantProfile.last_name||'').trim();
     if(!firstName||!lastName)return json({error:'Your account must have your registered first and last name before you can apply. Update your account profile and try again.',code:'PROFILE_NAME_REQUIRED'},422);
     const b=await body(request);
-    const n=await env.DB.prepare('SELECT id,quantity,documents_required FROM project_needs WHERE id=? AND project_id=?').bind(b?.need_id,rolesRoute[1]).first();
-    if(!n)return json({error:'Choose a listed role or resource'},400);if(n.documents_required){const docs=await env.DB.prepare('SELECT COUNT(*) AS total FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(rolesRoute[1],n.id,user).first();if(Number(docs?.total||0)<1||Number(docs?.total||0)>5)return json({error:'This role requires 1 to 5 uploaded supporting documents before applying.'},400);}
+    const n=await env.DB.prepare('SELECT id,quantity,documents_required,documents_list FROM project_needs WHERE id=? AND project_id=?').bind(b?.need_id,rolesRoute[1]).first();
+    if(!n)return json({error:'Choose a listed role or resource'},400);if(n.documents_required){const requiredNames=documentNames(n.documents_list),docs=(await env.DB.prepare('SELECT file_name FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(rolesRoute[1],n.id,user).all()).results||[];if(!requiredNames.length||requiredNames.length>5||requiredNames.some(label=>!docs.some(d=>d.file_name.startsWith(label+' — ')))||docs.length!==requiredNames.length)return json({error:'Upload every document requested for this role before applying.'},400);}
     const previous=await env.DB.prepare("SELECT id,status FROM role_applications WHERE project_id=? AND need_id=? AND applicant_clerk_id=? LIMIT 1").bind(rolesRoute[1],n.id,user).first();
     if(previous)return json({error:'You already submitted an application for this particular role.',code:'ROLE_ALREADY_APPLIED',status:previous.status},409);
     const already=await env.DB.prepare("SELECT COALESCE(SUM(offered_quantity),0) AS filled FROM role_applications WHERE need_id=? AND status='approved'").bind(n.id).first();
