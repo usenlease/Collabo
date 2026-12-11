@@ -29,7 +29,7 @@ async function identity(request, env) {
 }
 async function body(request){try{return await request.json()}catch{return null}}
 const clean=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
-const documentNames=value=>{const values=Array.isArray(value)?value:(typeof value==='string'?value.split(/[,;\\r\\n]+/):[]);return values.map(v=>clean(v,100)).filter(Boolean)};
+const documentNames=value=>{const values=Array.isArray(value)?value:(typeof value==='string'?value.split(/[,;\r\n]+/):[]);return values.map(v=>clean(v,100)).filter(Boolean)};
 const invalidDocumentRequirements=needs=>needs.some(n=>{if(!n?.documents_required)return false;const names=documentNames(n.documents_list);return names.length<1||names.length>5||new Set(names.map(x=>x.toLowerCase())).size!==names.length});
 // Public-facing serials are independent of project titles and immutable UUIDs.
 // AUTOINCREMENT prevents reuse after deletion; UNIQUE prevents duplicate assignments.
