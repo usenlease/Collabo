@@ -443,7 +443,7 @@ export default {
     if(existing){if(existing.owner_clerk_id!==user)return json({error:'Project identifier conflict'},409);await ensureCollaboSerials(env.DB);const serial=await env.DB.prepare('SELECT serial,posting_country FROM collabo_serials WHERE project_id=?').bind(id).first();return json({id,collabo_number:collaboNumber(serial?.serial,serial?.posting_country,b.location),already_published:true},200)}
     const type=b.collabo_type==='hiring'?'hiring':'partnership';
     const statements=[env.DB.prepare('INSERT INTO projects(id,owner_clerk_id,title,description,category,location,collaboration_mode,collabo_type) VALUES(?,?,?,?,?,?,?,?)').bind(id,user,clean(b.title,160),clean(b.description,5000),clean(b.category,80)||'Other',clean(b.location,160),mode,type)];
-    for(let i=0;i<needs.length;i++)statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details) VALUES(?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(needs[i].item_name,120),needs[i].quantity,clean(needs[i].details,1000)));
+    for(let i=0;i<needs.length;i++)statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,documents_required) VALUES(?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(needs[i].item_name,120),needs[i].quantity,clean(needs[i].details,1000),needs[i].documents_required?1:0));
     await env.DB.batch(statements);
     await ensureCollaboSerials(env.DB);
     await env.DB.prepare('UPDATE collabo_serials SET posting_country=? WHERE project_id=? AND posting_country IS NULL').bind(locationCountry(b.location),id).run();
@@ -555,7 +555,7 @@ export default {
     for(let i=0;i<needs.length;i++){
      const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
      if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,n.id,id));
-     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period) VALUES(?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project'));
+     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
     await env.DB.batch(statements);
