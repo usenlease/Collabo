@@ -607,6 +607,32 @@ export default {
     await env.DB.prepare("INSERT INTO collabo_share_agreement(project_id,shares_json,contribution_terms_json) VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET shares_json=excluded.shares_json,contribution_terms_json=excluded.contribution_terms_json,updated_at=CURRENT_TIMESTAMP").bind(id,JSON.stringify(shares),JSON.stringify(terms)).run();
     return json({saved:true,status:'draft',note:'Draft only. Individual participant acceptance is not yet implemented.'});
    }
+   const roleDocumentRoute=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications\/documents$/.exec(url.pathname);
+   if(roleDocumentRoute&&request.method==='POST'){
+    const projectId=roleDocumentRoute[1],needId=url.searchParams.get('need_id');
+    const project=await env.DB.prepare('SELECT owner_clerk_id,status FROM projects WHERE id=?').bind(projectId).first();
+    if(!project||project.status!=='open'||project.owner_clerk_id===user)return json({error:'Document upload is unavailable'},403);
+    if(!env.PROJECT_PICTURES)return json({error:'Secure document storage is not configured'},503);
+    const need=await env.DB.prepare('SELECT id,documents_required FROM project_needs WHERE id=? AND project_id=?').bind(needId,projectId).first();
+    if(!need||!need.documents_required)return json({error:'This role does not request supporting documents'},400);
+    const count=await env.DB.prepare('SELECT COUNT(*) AS total FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(projectId,needId,user).first();
+    if(Number(count?.total||0)>=5)return json({error:'Maximum of 5 documents per role application'},400);
+    const type=request.headers.get('content-type')||'',allowed=['application/pdf','image/jpeg','image/png','image/webp','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+    if(!allowed.includes(type))return json({error:'Upload PDF, JPG, PNG, WebP, DOC or DOCX files'},415);
+    const bytes=await request.arrayBuffer();if(!bytes.byteLength||bytes.byteLength>10*1024*1024)return json({error:'Each document must be 10 MB or smaller'},413);
+    const id=crypto.randomUUID(),name=decodeURIComponent(request.headers.get('x-file-name')||'document').replace(/[\\/\\\\]/g,'_').slice(0,180),key='role-documents/'+projectId+'/'+needId+'/'+user+'/'+id;
+    await env.PROJECT_PICTURES.put(key,bytes,{httpMetadata:{contentType:type}});
+    await env.DB.prepare('INSERT INTO role_application_documents(id,project_id,need_id,applicant_clerk_id,object_key,file_name,content_type,size_bytes) VALUES(?,?,?,?,?,?,?,?)').bind(id,projectId,needId,user,key,name,type,bytes.byteLength).run();
+    return json({uploaded:true,id,file_name:name},201);
+   }
+   const roleDocumentDownload=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications\/documents\/([a-f0-9-]{36})$/.exec(url.pathname);
+   if(roleDocumentDownload&&request.method==='GET'){
+    const doc=await env.DB.prepare('SELECT d.*,p.owner_clerk_id FROM role_application_documents d JOIN projects p ON p.id=d.project_id WHERE d.id=? AND d.project_id=?').bind(roleDocumentDownload[2],roleDocumentDownload[1]).first();
+    if(!doc)return json({error:'Document not found'},404);
+    if(user!==doc.owner_clerk_id&&user!==doc.applicant_clerk_id)return json({error:'Not authorized to view this document'},403);
+    const object=await env.PROJECT_PICTURES.get(doc.object_key);if(!object)return json({error:'Document file not found'},404);
+    return new Response(object.body,{headers:{'content-type':doc.content_type,'content-disposition':'attachment; filename="'+doc.file_name.replace(/"/g,'')+'"','cache-control':'private, no-store','x-content-type-options':'nosniff'}});
+   }
    const rolesRoute=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications$/.exec(url.pathname);
    if(rolesRoute&&request.method==='POST'){
     const p=await env.DB.prepare('SELECT owner_clerk_id,status FROM projects WHERE id=?').bind(rolesRoute[1]).first();
@@ -623,8 +649,8 @@ export default {
     const firstName=String(applicantProfile.first_name||'').trim(),lastName=String(applicantProfile.last_name||'').trim();
     if(!firstName||!lastName)return json({error:'Your account must have your registered first and last name before you can apply. Update your account profile and try again.',code:'PROFILE_NAME_REQUIRED'},422);
     const b=await body(request);
-    const n=await env.DB.prepare('SELECT id,quantity FROM project_needs WHERE id=? AND project_id=?').bind(b?.need_id,rolesRoute[1]).first();
-    if(!n)return json({error:'Choose a listed role or resource'},400);
+    const n=await env.DB.prepare('SELECT id,quantity,documents_required FROM project_needs WHERE id=? AND project_id=?').bind(b?.need_id,rolesRoute[1]).first();
+    if(!n)return json({error:'Choose a listed role or resource'},400);if(n.documents_required){const docs=await env.DB.prepare('SELECT COUNT(*) AS total FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(rolesRoute[1],n.id,user).first();if(Number(docs?.total||0)<1||Number(docs?.total||0)>5)return json({error:'This role requires 1 to 5 uploaded supporting documents before applying.'},400);}
     const previous=await env.DB.prepare("SELECT id,status FROM role_applications WHERE project_id=? AND need_id=? AND applicant_clerk_id=? LIMIT 1").bind(rolesRoute[1],n.id,user).first();
     if(previous)return json({error:'You already submitted an application for this particular role.',code:'ROLE_ALREADY_APPLIED',status:previous.status},409);
     const already=await env.DB.prepare("SELECT COALESCE(SUM(offered_quantity),0) AS filled FROM role_applications WHERE need_id=? AND status='approved'").bind(n.id).first();
@@ -643,8 +669,8 @@ export default {
     const owner=p.owner_clerk_id===user;
     const ready=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('role_applications','project_needs')").all();
     if(ready.results.length<2)return json({applications:[],is_owner:owner,applications_available:false});
-    const rows=await env.DB.prepare("SELECT a.id,a.need_id,n.item_name,a.applicant_clerk_id,a.experience,a.offered_quantity,a.rate_amount,a.currency,a.rate_period,a.message,a.status,a.created_at FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.project_id=? AND (?=1 OR (a.applicant_clerk_id=? AND a.status='approved')) ORDER BY a.created_at DESC").bind(rolesRoute[1],owner?1:0,user).all();
-    let applications=rows.results||[];
+    const rows=await env.DB.prepare("SELECT a.id,a.need_id,n.item_name,a.applicant_clerk_id,a.experience,a.offered_quantity,a.rate_amount,a.currency,a.rate_period,a.message,a.status,a.created_at,n.documents_required FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.project_id=? AND (?=1 OR (a.applicant_clerk_id=? AND a.status='approved')) ORDER BY a.created_at DESC").bind(rolesRoute[1],owner?1:0,user).all();
+    let applications=rows.results||[];if(owner){applications=await Promise.all(applications.map(async a=>({...a,documents:(await env.DB.prepare('SELECT id,file_name,content_type,size_bytes,created_at FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=? ORDER BY created_at').bind(rolesRoute[1],a.need_id,a.applicant_clerk_id).all()).results.map(d=>({...d,url:'/api/projects/'+rolesRoute[1]+'/role-applications/documents/'+d.id}))})));}
     // Contact details are returned only to the authenticated project initiator.
     if(owner&&env.CLERK_SECRET_KEY){
      applications=await Promise.all(applications.map(async application=>{
