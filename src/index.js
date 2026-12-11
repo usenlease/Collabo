@@ -114,7 +114,7 @@ export default {
   if(request.method==='GET' && publicDetail){
     try {await ensureCollaboSerials(env.DB);const p=await env.DB.prepare("SELECT p.id,p.title,p.description,p.category,p.location,p.collaboration_mode,p.collabo_type,p.status,p.created_at,s.serial,s.posting_country FROM projects p JOIN collabo_serials s ON s.project_id=p.id WHERE p.id=? AND p.status='open'").bind(publicDetail[1]).first();if(!p)return json({error:'Project not found'},404);
       const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
-      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details,rate_amount,currency,rate_period FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
+      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details,rate_amount,currency,rate_period,documents_required FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
       return json({project:{...p,collabo_number:collaboNumber(p.serial,p.posting_country,p.location),serial:undefined,posting_country:undefined},needs});
     }catch{return json({error:'Project preview temporarily unavailable'},503)}
   }
@@ -519,7 +519,7 @@ export default {
     const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('project_needs','role_applications')").all();
     const names=new Set(tables.results.map(t=>t.name));
     if(!names.has('project_needs'))return json({needs:[],requirements_available:false});
-    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
+    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
     const needs=await env.DB.prepare(sql).bind(needsRoute[1]).all();
     return json({needs:needs.results,requirements_available:true});
    }
@@ -537,7 +537,7 @@ export default {
     const existing=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     if(request.method==='POST'){
      if(existing.length)return json({error:'This project already has saved roles; existing roles were not changed'},409);
-     await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period) VALUES(?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000),n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project')));
+     await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000),n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0)));
      return json({saved:true,role_count:needs.length},201);
     }
     const appsTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='role_applications'").first();
@@ -554,7 +554,7 @@ export default {
     const statements=[];
     for(let i=0;i<needs.length;i++){
      const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
-     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.id,id));
+     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,n.id,id));
      else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period) VALUES(?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project'));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
