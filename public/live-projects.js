@@ -548,7 +548,7 @@ if(p.is_owner&&needs.length){
   const updated=[...rows.querySelectorAll('.initiator-role-row')].map(card=>({id:card.dataset.needId||undefined,item_name:card.querySelector('.role-name').value.trim(),quantity:Number(card.querySelector('.role-quantity').value),details:card.querySelector('.role-details').value.trim()}));
   if(!updated.length||updated.length>10||updated.some(n=>!n.item_name||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000)){out.textContent='Enter 1–10 roles with a name and quantity from 1 to 10,000.';return}
   button.disabled=true;out.textContent='Saving role changes…';
-  try{await api('/projects/'+match[1]+'/needs',{method:'PUT',body:JSON.stringify({needs:updated})});out.textContent='Roles updated successfully.';editor.remove();activePage=null;await route();}
+  try{await api('/projects/'+match[1]+'/needs',{method:'PUT',body:JSON.stringify({needs:updated})});out.textContent='Roles updated successfully.';editor.hidden=true;editor.setAttribute('aria-hidden','true');editor.querySelectorAll('input,textarea,button').forEach(control=>control.disabled=true);}
   catch(err){out.textContent=err.message}
   finally{button.disabled=false}
  };
