@@ -114,7 +114,7 @@ export default {
   if(request.method==='GET' && publicDetail){
     try {await ensureCollaboSerials(env.DB);const p=await env.DB.prepare("SELECT p.id,p.title,p.description,p.category,p.location,p.collaboration_mode,p.collabo_type,p.status,p.created_at,s.serial,s.posting_country FROM projects p JOIN collabo_serials s ON s.project_id=p.id WHERE p.id=? AND p.status='open'").bind(publicDetail[1]).first();if(!p)return json({error:'Project not found'},404);
       const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
-      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details,rate_amount,currency,rate_period,documents_required FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
+      const needs=table?(await env.DB.prepare("SELECT item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list FROM project_needs WHERE project_id=?").bind(p.id).all()).results:[];
       return json({project:{...p,collabo_number:collaboNumber(p.serial,p.posting_country,p.location),serial:undefined,posting_country:undefined},needs});
     }catch{return json({error:'Project preview temporarily unavailable'},503)}
   }
@@ -443,7 +443,7 @@ export default {
     if(existing){if(existing.owner_clerk_id!==user)return json({error:'Project identifier conflict'},409);await ensureCollaboSerials(env.DB);const serial=await env.DB.prepare('SELECT serial,posting_country FROM collabo_serials WHERE project_id=?').bind(id).first();return json({id,collabo_number:collaboNumber(serial?.serial,serial?.posting_country,b.location),already_published:true},200)}
     const type=b.collabo_type==='hiring'?'hiring':'partnership';
     const statements=[env.DB.prepare('INSERT INTO projects(id,owner_clerk_id,title,description,category,location,collaboration_mode,collabo_type) VALUES(?,?,?,?,?,?,?,?)').bind(id,user,clean(b.title,160),clean(b.description,5000),clean(b.category,80)||'Other',clean(b.location,160),mode,type)];
-    for(let i=0;i<needs.length;i++)statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,documents_required) VALUES(?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(needs[i].item_name,120),needs[i].quantity,clean(needs[i].details,1000),needs[i].documents_required?1:0));
+    for(let i=0;i<needs.length;i++)statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(needs[i].item_name,120),needs[i].quantity,clean(needs[i].details,1000),needs[i].documents_required?1:0,clean(Array.isArray(needs[i].documents_list)?needs[i].documents_list.join(', '):'',500)));
     await env.DB.batch(statements);
     await ensureCollaboSerials(env.DB);
     await env.DB.prepare('UPDATE collabo_serials SET posting_country=? WHERE project_id=? AND posting_country IS NULL').bind(locationCountry(b.location),id).run();
@@ -519,7 +519,7 @@ export default {
     const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('project_needs','role_applications')").all();
     const names=new Set(tables.results.map(t=>t.name));
     if(!names.has('project_needs'))return json({needs:[],requirements_available:false});
-    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
+    const sql=names.has('role_applications')?"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,n.documents_list,COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status='approved'),0) AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position":"SELECT n.id,n.item_name,n.quantity,n.details,n.rate_amount,n.currency,n.rate_period,n.documents_required,0 AS approved FROM project_needs n WHERE n.project_id=? ORDER BY n.position";
     const needs=await env.DB.prepare(sql).bind(needsRoute[1]).all();
     return json({needs:needs.results,requirements_available:true});
    }
@@ -537,7 +537,7 @@ export default {
     const existing=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     if(request.method==='POST'){
      if(existing.length)return json({error:'This project already has saved roles; existing roles were not changed'},409);
-     await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000),n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0)));
+     await env.DB.batch(needs.map((n,i)=>env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,clean(n.item_name,120),n.quantity,clean(n.details,1000),n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,clean(Array.isArray(n.documents_list)?n.documents_list.join(', '):'',500))));
      return json({saved:true,role_count:needs.length},201);
     }
     const appsTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='role_applications'").first();
@@ -554,7 +554,7 @@ export default {
     const statements=[];
     for(let i=0;i<needs.length;i++){
      const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
-     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,n.id,id));
+     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=?,documents_list=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,clean(Array.isArray(n.documents_list)?n.documents_list.join(', '):'',500),n.id,id));
      else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
