@@ -617,11 +617,13 @@ export default {
     if(!env.PROJECT_PICTURES)return json({error:'Secure document storage is not configured'},503);
     const need=await env.DB.prepare('SELECT id,documents_required,documents_list FROM project_needs WHERE id=? AND project_id=?').bind(needId,projectId).first();
     if(!need||!need.documents_required)return json({error:'This role does not request supporting documents'},400);
-    const label=clean(request.headers.get('x-document-label'),100),requiredNames=documentNames(need.documents_list);
+    let label='';try{label=clean(decodeURIComponent(request.headers.get('x-document-label')||''),100)}catch{return json({error:'Invalid document label'},400)}const requiredNames=documentNames(need.documents_list);
     if(!label||!requiredNames.includes(label))return json({error:'Upload a file for one of the exact documents requested by the Initiator.'},400);
-    const existing=await env.DB.prepare('SELECT id,object_key,file_name FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(projectId,needId,user).all();
-    const existingForLabel=(existing.results||[]).find(d=>d.file_name.startsWith(label+' — '));
-    if(!existingForLabel&&(existing.results||[]).length>=5)return json({error:'Maximum of 5 documents per role application'},400);
+    const priorDocs=await env.DB.prepare('SELECT id,object_key,file_name FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(projectId,needId,user).all();
+    for(const old of priorDocs.results||[])if(!requiredNames.some(name=>old.file_name.startsWith(name+' — '))){await env.DB.prepare('DELETE FROM role_application_documents WHERE id=?').bind(old.id).run();if(old.object_key)await env.PROJECT_PICTURES.delete(old.object_key)}
+    const activeDocs=(priorDocs.results||[]).filter(d=>requiredNames.some(name=>d.file_name.startsWith(name+' — ')));
+    const existingForLabel=activeDocs.find(d=>d.file_name.startsWith(label+' — '));
+    if(!existingForLabel&&activeDocs.length>=5)return json({error:'Maximum of 5 documents per role application'},400);
     const type=request.headers.get('content-type')||'',allowed=['application/pdf','image/jpeg','image/png','image/webp','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
     if(!allowed.includes(type))return json({error:'Upload PDF, JPG, PNG, WebP, DOC or DOCX files'},415);
     const bytes=await request.arrayBuffer();if(!bytes.byteLength||bytes.byteLength>10*1024*1024)return json({error:'Each document must be 10 MB or smaller'},413);
