@@ -161,7 +161,32 @@ export default {
      }catch(e){return json({error:'Administrator identity verification unavailable'},503)}
     }else if(adminLevel===1)return json({error:'Administrator identity verification unavailable'},503);
     if(!adminLevel)return json({error:'Administrator access is not configured for this account.'},403);
-    if(adminLevel===2&&!(request.method==='GET'&&url.pathname==='/api/admin/overview')&&!(request.method==='POST'&&/^\/api\/admin\/projects\/[a-f0-9-]{36}\/moderation$/.test(url.pathname)))return json({error:'Level 2 permission denied'},403);
+    if(adminLevel===2&&!(request.method==='GET'&&(url.pathname==='/api/admin/overview'||/^\/api\/admin\/projects\/[a-f0-9-]{36}$/.test(url.pathname)))&&!(request.method==='POST'&&/^\/api\/admin\/projects\/[a-f0-9-]{36}\/moderation$/.test(url.pathname)))return json({error:'Level 2 permission denied'},403);
+    const projectDetail=/^\/api\/admin\/projects\/([a-f0-9-]{36})$/.exec(url.pathname);
+    if(projectDetail&&request.method==='GET'){
+     const project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(projectDetail[1]).first();
+     if(!project)return json({error:'Collabo not found'},404);
+     const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
+     const available=new Set(tables.results.map(x=>x.name));
+     const [needs,applications,moderationRow]=await Promise.all([
+      available.has('project_needs')?env.DB.prepare('SELECT * FROM project_needs WHERE project_id=? ORDER BY position').bind(project.id).all():Promise.resolve({results:[]}),
+      available.has('role_applications')?env.DB.prepare('SELECT * FROM role_applications WHERE project_id=? ORDER BY created_at DESC').bind(project.id).all():Promise.resolve({results:[]}),
+      available.has('admin_project_moderation')?env.DB.prepare('SELECT action,reason,updated_at,admin_clerk_id FROM admin_project_moderation WHERE project_id=?').bind(project.id).first():Promise.resolve(null)
+     ]);
+     const ids=[...new Set([project.owner_clerk_id,...applications.results.map(a=>a.applicant_clerk_id)].filter(Boolean))];
+     const people=new Map();
+     await Promise.all(ids.map(async id=>{
+      try{
+       const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});
+       if(!response.ok)return;
+       const profile=await response.json();
+       const primary=(profile.email_addresses||[]).find(e=>e.id===profile.primary_email_address_id);
+       const metadata={...(profile.public_metadata||{}),...(profile.unsafe_metadata||{})};
+       people.set(id,{name:[profile.first_name,profile.last_name].filter(Boolean).join(' ')||profile.username||'Name unavailable',email:primary?.email_address||'Email unavailable',country:metadata.country||metadata.country_name||metadata.location_country||'Not provided',location:metadata.location||metadata.city||'Not provided'});
+      }catch(e){console.error('Admin project member lookup failed',id,e)}
+     }));
+     return json({project,owner:people.get(project.owner_clerk_id)||{name:'Name unavailable',email:'Email unavailable',country:'Not provided',location:'Not provided'},needs:needs.results,applications:applications.results.map(a=>({...a,applicant:people.get(a.applicant_clerk_id)||{name:'Name unavailable',email:'Email unavailable',country:'Not provided',location:'Not provided'}})),moderation:moderationRow||null});
+    }
     const moderation=/^\/api\/admin\/projects\/([a-f0-9-]{36})\/moderation$/.exec(url.pathname);
     if(moderation&&request.method==='POST'){
      const payload=await body(request),action=clean(payload?.action,32),reason=clean(payload?.reason,1000);
