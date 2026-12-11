@@ -554,7 +554,7 @@ export default {
     const statements=[];
     for(let i=0;i<needs.length;i++){
      const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
-     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency='USD',rate_period=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),n.rate_period||'project',n.id,id));
+     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.id,id));
      else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period) VALUES(?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project'));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
