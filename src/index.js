@@ -106,6 +106,19 @@ export default {
     }catch(error){console.error('Translation failed',error);return json({error:'Translation service temporarily unavailable',code:'TRANSLATION_UNAVAILABLE'},503)}
   }
   if(!env.DB) return json({error:'Database not configured'},503);
+  if(url.pathname==='/api/analytics/page-view'&&request.method==='POST'){
+   try{
+    const payload=await body(request);
+    const page=clean(payload?.page,160).replace(/[^a-zA-Z0-9_/#:-]/g,'').slice(0,160)||'/';
+    const city=clean(request.cf?.city,100)||'Unknown';
+    const region=clean(request.cf?.region,100)||'';
+    const country=clean(request.cf?.country,2).toUpperCase()||'Unknown';
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS page_requests (id TEXT PRIMARY KEY, page TEXT NOT NULL, city TEXT NOT NULL DEFAULT 'Unknown', region TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT 'Unknown', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    await env.DB.prepare('INSERT INTO page_requests(id,page,city,region,country) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),page,city,region,country).run();
+    return json({recorded:true});
+   }catch(error){console.error('Page request analytics failed',error);return json({error:'Analytics temporarily unavailable'},503)}
+  }
+  
   if(url.pathname==='/api/health'&&request.method==='GET') return json({status:'ok'});
   // Public, read-only discovery. Never expose owner identifiers or private applications.
   if(request.method==='GET' && url.pathname==='/api/public/projects'){
@@ -211,9 +224,14 @@ export default {
     if(url.pathname==='/api/admin/overview'&&request.method==='GET'){
      const tables=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
      const available=new Set(tables.results.map(x=>x.name));
-     const [projects,applications]=await Promise.all([
+     await env.DB.prepare("CREATE TABLE IF NOT EXISTS page_requests (id TEXT PRIMARY KEY, page TEXT NOT NULL, city TEXT NOT NULL DEFAULT 'Unknown', region TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT 'Unknown', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+     const [projects,applications,pageTotal,pagePages,pageCountries,pageCities]=await Promise.all([
       env.DB.prepare("SELECT id,owner_clerk_id,title,category,location,status,created_at FROM projects ORDER BY created_at DESC LIMIT 500").all(),
-      available.has('role_applications')?env.DB.prepare("SELECT project_id,applicant_clerk_id,status FROM role_applications").all():Promise.resolve({results:[]})
+      available.has('role_applications')?env.DB.prepare("SELECT project_id,applicant_clerk_id,status FROM role_applications").all():Promise.resolve({results:[]}),
+      env.DB.prepare("SELECT COUNT(*) AS total FROM page_requests WHERE created_at>=datetime('now','-30 days')").first(),
+      env.DB.prepare("SELECT page,COUNT(*) AS count FROM page_requests WHERE created_at>=datetime('now','-30 days') GROUP BY page ORDER BY count DESC LIMIT 15").all(),
+      env.DB.prepare("SELECT country AS name,COUNT(*) AS count FROM page_requests WHERE created_at>=datetime('now','-30 days') GROUP BY country ORDER BY count DESC LIMIT 15").all(),
+      env.DB.prepare("SELECT city,region,country,COUNT(*) AS count FROM page_requests WHERE created_at>=datetime('now','-30 days') GROUP BY city,region,country ORDER BY count DESC LIMIT 15").all()
      ]);
      const all=projects.results,apps=applications.results;
      const moderationRows=available.has('admin_project_moderation')?(await env.DB.prepare('SELECT project_id,action,reason FROM admin_project_moderation').all()).results:[];
@@ -234,7 +252,7 @@ export default {
       }
      }catch(e){console.error('Admin directory unavailable',e);}
      const memberIds=new Set([...directory.keys(),...joined]);
-     return json({admin_level:adminLevel,member_counts:{registered_total:directoryComplete?directory.size:null,known_unique_members:memberIds.size,initiators:new Set(all.map(x=>x.owner_clerk_id)).size,applicants:new Set(apps.map(x=>x.applicant_clerk_id)).size,note:directoryComplete?'Registered accounts from Clerk, plus historical project participants.':'Clerk directory incomplete or unavailable; registered total cannot be verified.'},members:[...memberIds].map(id=>({name:directory.get(id)?.name||'Name unavailable',email:directory.get(id)?.email||'Email unavailable',initiator:all.some(p=>p.owner_clerk_id===id),collaborator:apps.some(a=>a.applicant_clerk_id===id)})),collabos:all.map(p=>({...p,moderation_action:moderationByProject.get(p.id)?.action||null,moderation_reason:moderationByProject.get(p.id)?.reason||null,approved_collaborators:apps.filter(a=>a.project_id===p.id&&a.status==='approved').length,applications:apps.filter(a=>a.project_id===p.id).length})),count,locations:Object.entries(locations).sort((a,b)=>b[1]-a[1]).map(([name,count])=>({name,count})),finances:{collected:null,transacted:null,note:'No verified platform payment ledger is connected. Project estimates are not revenue.'},email:{enabled:false,note:'Bulk email requires a configured provider, consent controls, and delivery logs.'}});
+     return json({admin_level:adminLevel,member_counts:{registered_total:directoryComplete?directory.size:null,known_unique_members:memberIds.size,initiators:new Set(all.map(x=>x.owner_clerk_id)).size,applicants:new Set(apps.map(x=>x.applicant_clerk_id)).size,note:directoryComplete?'Registered accounts from Clerk, plus historical project participants.':'Clerk directory incomplete or unavailable; registered total cannot be verified.'},members:[...memberIds].map(id=>({name:directory.get(id)?.name||'Name unavailable',email:directory.get(id)?.email||'Email unavailable',initiator:all.some(p=>p.owner_clerk_id===id),collaborator:apps.some(a=>a.applicant_clerk_id===id)})),collabos:all.map(p=>({...p,moderation_action:moderationByProject.get(p.id)?.action||null,moderation_reason:moderationByProject.get(p.id)?.reason||null,approved_collaborators:apps.filter(a=>a.project_id===p.id&&a.status==='approved').length,applications:apps.filter(a=>a.project_id===p.id).length})),count,locations:Object.entries(locations).sort((a,b)=>b[1]-a[1]).map(([name,count])=>({name,count})),finances:{collected:null,transacted:null,note:'No verified platform payment ledger is connected. Project estimates are not revenue.'},email:{enabled:false,note:'Bulk email requires a configured provider, consent controls, and delivery logs.'},page_requests:{total:pageTotal?.total||0,pages:pagePages.results,locations:pageCountries.results,cities:pageCities.results,period_days:30}});
     }
     return json({error:'Admin endpoint unavailable'},404);
    }
