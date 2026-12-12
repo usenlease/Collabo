@@ -832,6 +832,16 @@ bottomBack.querySelector('button').addEventListener('click',()=>{
 window.addEventListener('hashchange',trackInternalNavigation);
 syncBottomBack();
 window.addEventListener('hashchange',route);
+
+// Record one page request for each distinct SPA route visit. No visitor IP or account ID is stored.
+function recordPageRequest(){
+ const page=(location.pathname||'/')+(location.hash||'#home').split('?')[0];
+ const key='cc-page-request:'+page;
+ try{if(sessionStorage.getItem(key))return;sessionStorage.setItem(key,'1')}catch{}
+ fetch('/api/analytics/page-view',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({page})}).catch(()=>{});
+}
+recordPageRequest();
+window.addEventListener('hashchange',recordPageRequest);
 // Authentication updates must not destroy a guest's in-progress form or browsing screen.
 let lastAuthIdentity=window.Clerk?.user?.id||null;
 window.addEventListener('cloudcollabo-auth-changed',()=>{
