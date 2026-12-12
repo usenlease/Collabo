@@ -485,7 +485,16 @@ export default {
     await ensureCollaboSerials(env.DB);
     const row=await env.DB.prepare('SELECT p.id,p.owner_clerk_id,p.title,p.description,p.category,p.location,p.collaboration_mode,p.collabo_type,p.status,p.created_at,s.serial,s.posting_country FROM projects p JOIN collabo_serials s ON s.project_id=p.id WHERE p.id=?').bind(match[1]).first();
     if(!row)return json({error:'Not found'},404);
-    return json({project:{...row,collabo_number:collaboNumber(row.serial,row.posting_country,row.location),serial:undefined,is_owner:row.owner_clerk_id===user,owner_clerk_id:undefined}});
+    const isOwner=row.owner_clerk_id===user;
+    if(!isOwner){
+     const [needs,approved]=await Promise.all([
+      env.DB.prepare('SELECT COUNT(*) AS total,SUM(CASE WHEN COALESCE((SELECT SUM(a.offered_quantity) FROM role_applications a WHERE a.need_id=n.id AND a.status=\'approved\'),0)<n.quantity THEN 1 ELSE 0 END) AS still_open FROM project_needs n WHERE n.project_id=?').bind(match[1]).first(),
+      env.DB.prepare("SELECT id FROM role_applications WHERE project_id=? AND applicant_clerk_id=? AND status='approved' LIMIT 1").bind(match[1],user).first()
+     ]);
+     const fullyFilled=Number(needs?.total||0)>0&&Number(needs?.still_open||0)===0;
+     if(fullyFilled&&!approved)return json({error:'This Collabo is full. Access is limited to the Initiator and approved collaborators.'},403);
+    }
+    return json({project:{...row,collabo_number:collaboNumber(row.serial,row.posting_country,row.location),serial:undefined,is_owner:isOwner,owner_clerk_id:undefined}});
    }
    if(match&&request.method==='PUT'){
     const id=match[1];
