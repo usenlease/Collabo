@@ -174,6 +174,7 @@ async function renderShareAgreement(project,container){
   const groups=[{id:'initiator',title:'Initiator',people:[{id:data.initiator_id,contribution:'Initiator contribution',rate:0,unit:'fixed'}]},...(data.needs||[]).map(n=>({id:n.id,title:n.item_name,people:(data.applications||[]).filter(a=>a.need_id===n.id).map(a=>({id:a.applicant_clerk_id,contribution:(a.currency||'USD')+' '+Number(a.rate_amount||0).toLocaleString(),rate:Number(a.rate_amount||0),unit:'hour'}))}))];
   const unique=[...new Set(groups.flatMap(g=>g.people.map(p=>p.id)))];
   const shares={};unique.forEach(key=>shares[key]=data.shares?.[key]??0);
+  let savedFinalShares=data.final_shares&&typeof data.final_shares==='object'?{...data.final_shares}:null;
   const total=()=>unique.reduce((n,key)=>n+Number(shares[key]||0),0);
 
   const terms={};
@@ -200,9 +201,10 @@ async function renderShareAgreement(project,container){
    if(button)button.disabled=true;
    if(showStatus){const message=host.querySelector('#share-agreement-message');if(message)message.textContent='Saving your changes…'}
    try{
-    await api('/projects/'+id+'/share-agreement',{method:'PUT',body:JSON.stringify({shares,contribution_terms:terms})});
+    const result=await api('/projects/'+id+'/share-agreement',{method:'PUT',body:JSON.stringify({shares,contribution_terms:terms})});
+    if(result?.final_shares){unique.forEach(key=>{shares[key]=Number(shares[key]||0)});savedFinalShares={...result.final_shares};update()}
     try{localStorage.removeItem(draftKey)}catch{}
-    const message=host.querySelector('#share-agreement-message');if(message)message.textContent='All changes saved automatically. You can safely refresh this page.';
+    const message=host.querySelector('#share-agreement-message');if(message)message.textContent='Shares saved. Final share percentages have been calculated and populated. You can safely refresh this page.';
    }catch(e){
     const message=host.querySelector('#share-agreement-message');if(message)message.textContent='Could not sync yet: '+e.message+'. Your latest changes are saved on this device and will retry when you edit or save again.';
    }finally{
