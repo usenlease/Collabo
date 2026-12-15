@@ -653,11 +653,21 @@ export default {
     const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at,locked_at,locked_by FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
     const versionRows=(await env.DB.prepare('SELECT version_number,snapshot_json,locked_at,locked_by FROM collabo_share_agreement_versions WHERE project_id=? ORDER BY version_number DESC').bind(id).all()).results||[];
     const versions=versionRows.map(v=>{let snapshot={};try{snapshot=JSON.parse(v.snapshot_json)}catch{}return {version_number:v.version_number,locked_at:v.locked_at,locked_by:v.locked_by,change_note:snapshot.change_note||'',snapshot}});
-    const currentVersion=versionRows.length?Math.max(...versionRows.map(v=>Number(v.version_number)||0)):0;
+    let currentVersion=versionRows.length?Math.max(...versionRows.map(v=>Number(v.version_number)||0)):0;
     if(request.method==='GET'){
  const participant_names=Object.create(null);
  const ids=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])];
  if(env.CLERK_SECRET_KEY)for(let i=0;i<ids.length;i+=8)await Promise.all(ids.slice(i,i+8).map(async id=>{try{const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});if(!response.ok)return;const profile=await response.json();const first=String(profile.first_name||'').trim(),last=String(profile.last_name||'').trim();if(first&&last)participant_names[id]=first+' '+last;}catch{}}));
+ if(saved?.locked_at&&!versionRows.length&&saved.final_shares_json){
+  const projectInfo=await env.DB.prepare('SELECT title,location FROM projects WHERE id=?').bind(id).first(),terms=JSON.parse(saved.contribution_terms_json||'{}'),final=JSON.parse(saved.final_shares_json||'{}');
+  const people=ids.map(pid=>({id:pid,name:participant_names[pid]||(pid===project.owner_clerk_id?'Project initiator':'Participant'),contribution:0,share:Number(final[pid]||0),roles:[]})),byId=Object.fromEntries(people.map(p=>[p.id,p])),groups=[];
+  for(const need of needs){const group={title:need.item_name,total:0,share:0};groups.push(group);for(const app of applications.filter(x=>x.need_id===need.id)){const t=terms[app.id]||{rate:0,unit:'hour',quantity:0},amount=Math.max(0,Number(t.rate)||0)*Math.max(0,Number(t.quantity)||0),person=byId[app.applicant_clerk_id];person.contribution+=amount;group.total+=amount;person.roles.push({role:need.item_name,rate:Number(t.rate)||0,unit:t.unit,quantity:Number(t.quantity)||0,amount})}}
+  const init=terms['initiator:'+project.owner_clerk_id]||{rate:0,unit:'fixed',quantity:1},initAmount=Math.max(0,Number(init.rate)||0)*Math.max(0,Number(init.quantity)||0);byId[project.owner_clerk_id].contribution+=initAmount;byId[project.owner_clerk_id].roles.unshift({role:'Initiator',rate:Number(init.rate)||0,unit:init.unit,quantity:Number(init.quantity)||0,amount:initAmount});
+  const total=people.reduce((n,p)=>n+p.contribution,0);groups.forEach(g=>g.share=total>0?g.total/total*100:0);
+  const snapshot={project_id:id,project_title:projectInfo?.title||'Cloud Collabo project',project_location:projectInfo?.location||'',initiator_name:byId[project.owner_clerk_id].name,version:1,locked_at:saved.locked_at,locked_by:saved.locked_by,change_note:'Existing locked agreement migrated to Version 1',total_contribution:total,total_share:people.reduce((n,p)=>n+p.share,0),participants:people,groups};
+  await env.DB.prepare('INSERT OR IGNORE INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,1,JSON.stringify(snapshot),saved.locked_by||project.owner_clerk_id).run();
+  const item={version_number:1,locked_at:saved.locked_at,locked_by:saved.locked_by,change_note:snapshot.change_note,snapshot};versions.push(item);currentVersion=1;
+ }
  return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,versions,current_version:currentVersion+(saved?.locked_at?0:1)});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
