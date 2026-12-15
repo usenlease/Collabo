@@ -659,7 +659,7 @@ export default {
     const ids=[project.owner_clerk_id,...new Set(applications.map(a=>a.applicant_clerk_id))];
     if(!shares||typeof shares!=='object'||Array.isArray(shares)||Object.keys(shares).length!==ids.length||ids.some(key=>!Object.prototype.hasOwnProperty.call(shares,key)||typeof shares[key]!=='number'||!Number.isFinite(shares[key])||shares[key]<0||shares[key]>100))return json({error:'Provide a valid percentage for each participant'},400);
     const total=ids.reduce((sum,key)=>sum+shares[key],0);
-    if(Math.abs(total-100)>0.00001)return json({error:'All shares must total exactly 100%'},400);
+    if(total<=0)return json({error:'Enter an initial share greater than zero for at least one participant'},400);
     if(typeof terms!=='object'||Array.isArray(terms)||Object.keys(terms).some(key=>!ids.includes(key)))return json({error:'Invalid contribution terms'},400);
     for(const [key,t] of Object.entries(terms)){
      if(!t||!['hour','day','fixed'].includes(t.unit)||![t.rate,t.quantity].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e9)||t.rate*t.quantity>1e12||(t.unit==='fixed'&&t.quantity!==1))return json({error:'Contribution rate and duration must be valid non-negative amounts'},400);
