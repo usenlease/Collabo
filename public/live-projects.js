@@ -167,7 +167,7 @@ async function clearImageDraft(){await Promise.all([0,1,2].map(i=>imageDraft('de
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function collaboPrintAgreement(snapshot){
- const safe=value=>String(value??'').replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[ch]));
+ const safe=value=>esc(String(value??''));
  const money=value=>'$'+Number(value||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
  const logo='<svg viewBox=\"0 0 120 120\" style=\"width:72px;height:72px\"><circle cx=\"33\" cy=\"39\" r=\"17\" fill=\"#3b9e4c\"/><circle cx=\"87\" cy=\"23\" r=\"20\" fill=\"#3b9e4c\"/><circle cx=\"61\" cy=\"54\" r=\"15\" fill=\"#ef1245\"/><path d=\"M19 61C13 89 33 107 57 109 37 97 30 78 33 62Z\" fill=\"#3b9e4c\"/><path d=\"M101 44C111 71 97 99 72 109 91 89 94 66 89 45Z\" fill=\"#3b9e4c\"/><path d=\"M67 69C80 86 74 101 65 110 83 102 90 83 72 62Z\" fill=\"#ef1245\"/></svg>';
  const rows=(snapshot.participants||[]).map(p=>'<tr><td>'+safe(p.name)+'</td><td>'+safe((p.roles||[]).map(r=>r.role).join(', '))+'</td><td>'+money(p.contribution)+'</td><td>'+Number(p.share||0).toFixed(2)+'%</td></tr>').join('');
