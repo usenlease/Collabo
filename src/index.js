@@ -645,25 +645,61 @@ export default {
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN final_shares_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN locked_at TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN locked_by TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_share_agreement_versions (id TEXT PRIMARY KEY,project_id TEXT NOT NULL,version_number INTEGER NOT NULL,snapshot_json TEXT NOT NULL,locked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,locked_by TEXT NOT NULL,UNIQUE(project_id,version_number))").run();
     const needs=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     const applications=(await env.DB.prepare("SELECT id,need_id,applicant_clerk_id,offered_quantity,rate_amount,currency FROM role_applications WHERE project_id=? AND status='approved' ORDER BY created_at").bind(id).all()).results;
     const ready=needs.length>0&&needs.every(n=>applications.filter(a=>a.need_id===n.id).reduce((sum,a)=>sum+Number(a.offered_quantity||1),0)>=Number(n.quantity||1));
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN contribution_terms_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at,locked_at,locked_by FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+    const versionRows=(await env.DB.prepare('SELECT version_number,snapshot_json,locked_at,locked_by FROM collabo_share_agreement_versions WHERE project_id=? ORDER BY version_number DESC').bind(id).all()).results||[];
+    const versions=versionRows.map(v=>{let snapshot={};try{snapshot=JSON.parse(v.snapshot_json)}catch{}return {version_number:v.version_number,locked_at:v.locked_at,locked_by:v.locked_by,change_note:snapshot.change_note||'',snapshot}});
+    const currentVersion=versionRows.length?Math.max(...versionRows.map(v=>Number(v.version_number)||0)):0;
     if(request.method==='GET'){
  const participant_names=Object.create(null);
  const ids=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])];
  if(env.CLERK_SECRET_KEY)for(let i=0;i<ids.length;i+=8)await Promise.all(ids.slice(i,i+8).map(async id=>{try{const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});if(!response.ok)return;const profile=await response.json();const first=String(profile.first_name||'').trim(),last=String(profile.last_name||'').trim();if(first&&last)participant_names[id]=first+' '+last;}catch{}}));
- return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner});
+ return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,versions,current_version:currentVersion+(saved?.locked_at?0:1)});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready)return json({error:'Agreement becomes editable when every required role is filled'},409);
     if(request.method==='POST'){
-     const current=await env.DB.prepare('SELECT final_shares_json,locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
-     if(current?.locked_at)return json({locked:true,final_shares:current.final_shares_json?JSON.parse(current.final_shares_json):{}});
+     const actionData=await body(request),action=actionData?.action;
+     const current=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+     if(action==='new-version'){
+      if(!current?.locked_at)return json({error:'Lock the current agreement before starting a new version'},409);
+      const reason=clean(actionData.change_note||'',500);if(!reason)return json({error:'Provide a reason for this new agreement version'},400);
+      await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=NULL,locked_by=NULL,updated_at=CURRENT_TIMESTAMP WHERE project_id=?").bind(id).run();
+      return json({started:true,next_version:currentVersion+1,change_note:reason});
+     }
+     if(action!=='lock')return json({error:'Unsupported agreement action'},400);
+     if(current?.locked_at)return json({locked:true,final_shares:current.final_shares_json?JSON.parse(current.final_shares_json):{},version_number:currentVersion});
      if(!current?.final_shares_json)return json({error:'Save the contribution figures before locking final shares'},409);
+     const projectDetails=await env.DB.prepare('SELECT title,location FROM projects WHERE id=?').bind(id).first();
+     const terms=JSON.parse(current.contribution_terms_json||'{}'),finalShares=JSON.parse(current.final_shares_json||'{}');
+     const participantIds=[project.owner_clerk_id,...new Set(applications.map(a=>a.applicant_clerk_id))];
+     const participantNames=Object.create(null);
+     if(env.CLERK_SECRET_KEY)await Promise.all(participantIds.map(async participantId=>{try{const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(participantId),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});if(response.ok){const profile=await response.json();participantNames[participantId]=[profile.first_name,profile.last_name].filter(Boolean).join(' ')||profile.username||'Participant'}}catch{}}));
+     const participantTotals=Object.fromEntries(participantIds.map(participantId=>[participantId,0]));
+     const participants=participantIds.map(participantId=>({id:participantId,name:participantNames[participantId]||(participantId===project.owner_clerk_id?'Project initiator':'Participant'),contribution:0,share:Number(finalShares[participantId]||0),roles:[]}));
+     const participantMap=Object.fromEntries(participants.map(p=>[p.id,p]));
+     const groups=[];
+     for(const need of needs){
+      const group={title:need.item_name,total:0,share:0};groups.push(group);
+      for(const application of applications.filter(a=>a.need_id===need.id)){
+       const t=terms[application.id]||{rate:0,unit:'hour',quantity:0},amount=Math.max(0,Number(t.rate)||0)*Math.max(0,Number(t.quantity)||0),person=participantMap[application.applicant_clerk_id];
+       person.contribution+=amount;group.total+=amount;person.roles.push({role:need.item_name,rate:Number(t.rate)||0,unit:t.unit,quantity:Number(t.quantity)||0,amount});
+      }
+     }
+     const initiatorTerm=terms['initiator:'+project.owner_clerk_id]||{rate:0,unit:'fixed',quantity:1},initiatorAmount=Math.max(0,Number(initiatorTerm.rate)||0)*Math.max(0,Number(initiatorTerm.quantity)||0);
+     participantMap[project.owner_clerk_id].contribution+=initiatorAmount;
+     participantMap[project.owner_clerk_id].roles.unshift({role:'Initiator',rate:Number(initiatorTerm.rate)||0,unit:initiatorTerm.unit,quantity:Number(initiatorTerm.quantity)||0,amount:initiatorAmount});
+     const totalContribution=participants.reduce((sum,p)=>sum+p.contribution,0);
+     groups.forEach(g=>g.share=totalContribution>0?g.total/totalContribution*100:0);
+     const versionNumber=currentVersion+1,lockedAt=new Date().toISOString(),changeNote=clean(actionData.change_note||'',500)||(versionNumber===1?'Initial agreement':'Updated agreement');
+     const snapshot={project_id:id,project_title:projectDetails?.title||'Cloud Collabo project',project_location:projectDetails?.location||'',initiator_name:participantMap[project.owner_clerk_id].name,version:versionNumber,locked_at:lockedAt,locked_by:user,change_note:changeNote,total_contribution:totalContribution,total_share:participants.reduce((sum,p)=>sum+p.share,0),participants,groups};
      await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=CURRENT_TIMESTAMP,locked_by=? WHERE project_id=?").bind(user,id).run();
-     return json({locked:true,final_shares:JSON.parse(current.final_shares_json)});
+     await env.DB.prepare('INSERT INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,versionNumber,JSON.stringify(snapshot),user).run();
+     return json({locked:true,final_shares:finalShares,version_number:versionNumber});
     }
     const existingLock=await env.DB.prepare('SELECT locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
     if(existingLock?.locked_at)return json({error:'Final shares are locked and cannot be changed'},409);
