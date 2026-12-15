@@ -705,6 +705,7 @@ export default {
      participantMap[project.owner_clerk_id].contribution+=initiatorAmount;
      participantMap[project.owner_clerk_id].roles.unshift({role:'Initiator',rate:Number(initiatorTerm.rate)||0,unit:initiatorTerm.unit,quantity:Number(initiatorTerm.quantity)||0,amount:initiatorAmount});
      const totalContribution=participants.reduce((sum,p)=>sum+p.contribution,0);
+     groups.push({title:'Initiator',total:initAmount,share:totalContribution>0?initAmount/totalContribution*100:0});
      groups.forEach(g=>g.share=totalContribution>0?g.total/totalContribution*100:0);
      const versionNumber=currentVersion+1,lockedAt=new Date().toISOString(),changeNote=clean(actionData.change_note||'',500)||(versionNumber===1?'Initial agreement':'Updated agreement');
      const snapshot={project_id:id,project_title:projectDetails?.title||'Cloud Collabo project',project_location:projectDetails?.location||'',initiator_name:participantMap[project.owner_clerk_id].name,version:versionNumber,locked_at:lockedAt,locked_by:user,change_note:changeNote,total_contribution:totalContribution,total_share:participants.reduce((sum,p)=>sum+p.share,0),participants,groups};
