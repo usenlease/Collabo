@@ -642,16 +642,17 @@ export default {
     const member=owner?true:!!(await env.DB.prepare("SELECT 1 FROM role_applications WHERE project_id=? AND applicant_clerk_id=? AND status='approved' LIMIT 1").bind(id,user).first());
     if(!member)return json({error:'Only approved participants may view this agreement'},403);
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_share_agreement (project_id TEXT PRIMARY KEY, shares_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN final_shares_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     const needs=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     const applications=(await env.DB.prepare("SELECT id,need_id,applicant_clerk_id,offered_quantity,rate_amount,currency FROM role_applications WHERE project_id=? AND status='approved' ORDER BY created_at").bind(id).all()).results;
     const ready=needs.length>0&&needs.every(n=>applications.filter(a=>a.need_id===n.id).reduce((sum,a)=>sum+Number(a.offered_quantity||1),0)>=Number(n.quantity||1));
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN contribution_terms_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
-    const saved=await env.DB.prepare('SELECT shares_json,contribution_terms_json,updated_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+    const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
     if(request.method==='GET'){
  const participant_names=Object.create(null);
  const ids=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])];
  if(env.CLERK_SECRET_KEY)for(let i=0;i<ids.length;i+=8)await Promise.all(ids.slice(i,i+8).map(async id=>{try{const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});if(!response.ok)return;const profile=await response.json();const first=String(profile.first_name||'').trim(),last=String(profile.last_name||'').trim();if(first&&last)participant_names[id]=first+' '+last;}catch{}}));
- return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},updated_at:saved?.updated_at||null,is_owner:owner});
+ return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},updated_at:saved?.updated_at||null,is_owner:owner});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready)return json({error:'Agreement becomes editable when every required role is filled'},409);
@@ -664,8 +665,11 @@ export default {
     for(const [key,t] of Object.entries(terms)){
      if(!t||!['hour','day','fixed'].includes(t.unit)||![t.rate,t.quantity].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e9)||t.rate*t.quantity>1e12||(t.unit==='fixed'&&t.quantity!==1))return json({error:'Contribution rate and duration must be valid non-negative amounts'},400);
     }
-    await env.DB.prepare("INSERT INTO collabo_share_agreement(project_id,shares_json,contribution_terms_json) VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET shares_json=excluded.shares_json,contribution_terms_json=excluded.contribution_terms_json,updated_at=CURRENT_TIMESTAMP").bind(id,JSON.stringify(shares),JSON.stringify(terms)).run();
-    return json({saved:true,status:'draft',note:'Draft only. Individual participant acceptance is not yet implemented.'});
+    const activeIds=ids.filter(key=>shares[key]>0),finalShares=Object.fromEntries(ids.map(key=>[key,0]));
+    let assigned=0;
+    activeIds.forEach((key,index)=>{const value=index===activeIds.length-1?Math.round((100-assigned)*100)/100:Math.round((shares[key]/total*100)*100)/100;finalShares[key]=value;assigned+=value});
+    await env.DB.prepare("INSERT INTO collabo_share_agreement(project_id,shares_json,final_shares_json,contribution_terms_json) VALUES(?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET shares_json=excluded.shares_json,final_shares_json=excluded.final_shares_json,contribution_terms_json=excluded.contribution_terms_json,updated_at=CURRENT_TIMESTAMP").bind(id,JSON.stringify(shares),JSON.stringify(finalShares),JSON.stringify(terms)).run();
+    return json({saved:true,status:'draft',final_shares:finalShares,note:'Draft only. Individual participant acceptance is not yet implemented.'});
    }
    const roleDocumentRoute=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications\/documents$/.exec(url.pathname);
    if(roleDocumentRoute&&request.method==='POST'){
