@@ -645,12 +645,13 @@ export default {
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN final_shares_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN locked_at TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN locked_by TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
+    await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN change_note TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_share_agreement_versions (id TEXT PRIMARY KEY,project_id TEXT NOT NULL,version_number INTEGER NOT NULL,snapshot_json TEXT NOT NULL,locked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,locked_by TEXT NOT NULL,UNIQUE(project_id,version_number))").run();
     const needs=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     const applications=(await env.DB.prepare("SELECT id,need_id,applicant_clerk_id,offered_quantity,rate_amount,currency FROM role_applications WHERE project_id=? AND status='approved' ORDER BY created_at").bind(id).all()).results;
     const ready=needs.length>0&&needs.every(n=>applications.filter(a=>a.need_id===n.id).reduce((sum,a)=>sum+Number(a.offered_quantity||1),0)>=Number(n.quantity||1));
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN contribution_terms_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
-    const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at,locked_at,locked_by FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+    const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at,locked_at,locked_by,change_note FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
     const versionRows=(await env.DB.prepare('SELECT version_number,snapshot_json,locked_at,locked_by FROM collabo_share_agreement_versions WHERE project_id=? ORDER BY version_number DESC').bind(id).all()).results||[];
     const versions=versionRows.map(v=>{let snapshot={};try{snapshot=JSON.parse(v.snapshot_json)}catch{}return {version_number:v.version_number,locked_at:v.locked_at,locked_by:v.locked_by,change_note:snapshot.change_note||'',snapshot}});
     let currentVersion=versionRows.length?Math.max(...versionRows.map(v=>Number(v.version_number)||0)):0;
@@ -668,17 +669,17 @@ export default {
   await env.DB.prepare('INSERT OR IGNORE INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,1,JSON.stringify(snapshot),saved.locked_by||project.owner_clerk_id).run();
   const item={version_number:1,locked_at:saved.locked_at,locked_by:saved.locked_by,change_note:snapshot.change_note,snapshot};versions.push(item);currentVersion=1;
  }
- return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,versions,current_version:currentVersion+(saved?.locked_at?0:1)});
+ return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,change_note:saved?.change_note||'',versions,current_version:currentVersion+(saved?.locked_at?0:1)});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready&&request.method!=='POST')return json({error:'Agreement becomes editable when every required role is filled'},409);
     if(request.method==='POST'){
      const actionData=await body(request),action=actionData?.action;
-     const current=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+     const current=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,locked_at,change_note FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
      if(action==='new-version'){
       if(!current?.locked_at)return json({error:'Lock the current agreement before starting a new version'},409);
       const reason=clean(actionData.change_note||'',500);if(!reason)return json({error:'Provide a reason for this new agreement version'},400);
-      await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=NULL,locked_by=NULL,updated_at=CURRENT_TIMESTAMP WHERE project_id=?").bind(id).run();
+      await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=NULL,locked_by=NULL,change_note=?,updated_at=CURRENT_TIMESTAMP WHERE project_id=?").bind(reason,id).run();
       return json({started:true,next_version:currentVersion+1,change_note:reason});
      }
      if(action!=='lock')return json({error:'Unsupported agreement action'},400);
@@ -707,7 +708,7 @@ export default {
      const totalContribution=participants.reduce((sum,p)=>sum+p.contribution,0);
      groups.push({title:'Initiator',total:initAmount,share:totalContribution>0?initAmount/totalContribution*100:0});
      groups.forEach(g=>g.share=totalContribution>0?g.total/totalContribution*100:0);
-     const versionNumber=currentVersion+1,lockedAt=new Date().toISOString(),changeNote=clean(actionData.change_note||'',500)||(versionNumber===1?'Initial agreement':'Updated agreement');
+     const versionNumber=currentVersion+1,lockedAt=new Date().toISOString(),changeNote=clean(actionData.change_note||current.change_note||'',500)||(versionNumber===1?'Initial agreement':'Updated agreement');
      const snapshot={project_id:id,project_title:projectDetails?.title||'Cloud Collabo project',project_location:projectDetails?.location||'',initiator_name:participantMap[project.owner_clerk_id].name,version:versionNumber,locked_at:lockedAt,locked_by:user,change_note:changeNote,total_contribution:totalContribution,total_share:participants.reduce((sum,p)=>sum+p.share,0),participants,groups};
      await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=CURRENT_TIMESTAMP,locked_by=? WHERE project_id=?").bind(user,id).run();
      await env.DB.prepare('INSERT INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,versionNumber,JSON.stringify(snapshot),user).run();
