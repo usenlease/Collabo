@@ -632,7 +632,7 @@ export default {
     return json({ok:true});
    }
    const agreementRoute=/^\/api\/projects\/([a-f0-9-]{36})\/share-agreement$/.exec(url.pathname);
-   if(agreementRoute&&['GET','PUT'].includes(request.method)){
+   if(agreementRoute&&['GET','PUT','POST'].includes(request.method)){
     const id=agreementRoute[1];
     await ensureCollaboSerials(env.DB);
     if((await env.DB.prepare('SELECT collabo_type FROM projects WHERE id=?').bind(id).first())?.collabo_type==='hiring')return json({error:'Hiring Collabos do not use profit sharing'},409);
@@ -643,26 +643,40 @@ export default {
     if(!member)return json({error:'Only approved participants may view this agreement'},403);
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_share_agreement (project_id TEXT PRIMARY KEY, shares_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN final_shares_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
+    await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN locked_at TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
+    await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN locked_by TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
     const needs=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     const applications=(await env.DB.prepare("SELECT id,need_id,applicant_clerk_id,offered_quantity,rate_amount,currency FROM role_applications WHERE project_id=? AND status='approved' ORDER BY created_at").bind(id).all()).results;
     const ready=needs.length>0&&needs.every(n=>applications.filter(a=>a.need_id===n.id).reduce((sum,a)=>sum+Number(a.offered_quantity||1),0)>=Number(n.quantity||1));
     await env.DB.prepare("ALTER TABLE collabo_share_agreement ADD COLUMN contribution_terms_json TEXT").run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
-    const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+    const saved=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,updated_at,locked_at,locked_by FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
     if(request.method==='GET'){
  const participant_names=Object.create(null);
  const ids=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])];
  if(env.CLERK_SECRET_KEY)for(let i=0;i<ids.length;i+=8)await Promise.all(ids.slice(i,i+8).map(async id=>{try{const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});if(!response.ok)return;const profile=await response.json();const first=String(profile.first_name||'').trim(),last=String(profile.last_name||'').trim();if(first&&last)participant_names[id]=first+' '+last;}catch{}}));
- return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},updated_at:saved?.updated_at||null,is_owner:owner});
+ return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready)return json({error:'Agreement becomes editable when every required role is filled'},409);
+    if(request.method==='POST'){
+     const current=await env.DB.prepare('SELECT final_shares_json,locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+     if(current?.locked_at)return json({locked:true,final_shares:current.final_shares_json?JSON.parse(current.final_shares_json):{}});
+     if(!current?.final_shares_json)return json({error:'Save the contribution figures before locking final shares'},409);
+     await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=CURRENT_TIMESTAMP,locked_by=? WHERE project_id=?").bind(user,id).run();
+     return json({locked:true,final_shares:JSON.parse(current.final_shares_json)});
+    }
+    const existingLock=await env.DB.prepare('SELECT locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
+    if(existingLock?.locked_at)return json({error:'Final shares are locked and cannot be changed'},409);
     const data=await body(request),terms=data?.contribution_terms||{};
+    const contributionKeys=['initiator:'+project.owner_clerk_id,...applications.map(a=>a.id)];
+    if(typeof terms!=='object'||Array.isArray(terms)||contributionKeys.some(key=>!Object.prototype.hasOwnProperty.call(terms,key))||Object.keys(terms).some(key=>!contributionKeys.includes(key)))return json({error:'Provide contribution terms for every participant role'},400);
     const ids=[project.owner_clerk_id,...new Set(applications.map(a=>a.applicant_clerk_id))];
-    if(typeof terms!=='object'||Array.isArray(terms)||Object.keys(terms).some(key=>!ids.includes(key)))return json({error:'Invalid contribution terms'},400);
     for(const [key,t] of Object.entries(terms)){
      if(!t||!['hour','day','fixed'].includes(t.unit)||![t.rate,t.quantity].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e9)||t.rate*t.quantity>1e12||(t.unit==='fixed'&&t.quantity!==1))return json({error:'Contribution rate and duration must be valid non-negative amounts'},400);
     }
-    const contributions=Object.fromEntries(ids.map(key=>[key,Math.max(0,Number(terms[key]?.rate)||0)*Math.max(0,Number(terms[key]?.quantity)||0)]));
+    const contributions=Object.fromEntries(ids.map(key=>[key,0]));
+    for(const application of applications){const t=terms[application.id];contributions[application.applicant_clerk_id]+=Math.max(0,Number(t?.rate)||0)*Math.max(0,Number(t?.quantity)||0)}
+    const initiatorTerms=terms['initiator:'+project.owner_clerk_id];contributions[project.owner_clerk_id]+=Math.max(0,Number(initiatorTerms?.rate)||0)*Math.max(0,Number(initiatorTerms?.quantity)||0);
     const total=ids.reduce((sum,key)=>sum+contributions[key],0);
     if(total<=0)return json({error:'Total contribution must be greater than zero before shares can be calculated'},400);
     const finalShares=Object.fromEntries(ids.map(key=>[key,0]));
