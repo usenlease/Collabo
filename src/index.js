@@ -656,18 +656,19 @@ export default {
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready)return json({error:'Agreement becomes editable when every required role is filled'},409);
-    const data=await body(request),shares=data?.shares,terms=data?.contribution_terms||{};
+    const data=await body(request),terms=data?.contribution_terms||{};
     const ids=[project.owner_clerk_id,...new Set(applications.map(a=>a.applicant_clerk_id))];
-    if(!shares||typeof shares!=='object'||Array.isArray(shares)||Object.keys(shares).length!==ids.length||ids.some(key=>!Object.prototype.hasOwnProperty.call(shares,key)||typeof shares[key]!=='number'||!Number.isFinite(shares[key])||shares[key]<0||shares[key]>100))return json({error:'Provide a valid percentage for each participant'},400);
-    const total=ids.reduce((sum,key)=>sum+shares[key],0);
-    if(total<=0)return json({error:'Enter an initial share greater than zero for at least one participant'},400);
     if(typeof terms!=='object'||Array.isArray(terms)||Object.keys(terms).some(key=>!ids.includes(key)))return json({error:'Invalid contribution terms'},400);
     for(const [key,t] of Object.entries(terms)){
      if(!t||!['hour','day','fixed'].includes(t.unit)||![t.rate,t.quantity].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e9)||t.rate*t.quantity>1e12||(t.unit==='fixed'&&t.quantity!==1))return json({error:'Contribution rate and duration must be valid non-negative amounts'},400);
     }
-    const activeIds=ids.filter(key=>shares[key]>0),finalShares=Object.fromEntries(ids.map(key=>[key,0]));
-    let assigned=0;
-    activeIds.forEach((key,index)=>{const value=index===activeIds.length-1?Math.round((100-assigned)*100)/100:Math.round((shares[key]/total*100)*100)/100;finalShares[key]=value;assigned+=value});
+    const contributions=Object.fromEntries(ids.map(key=>[key,Math.max(0,Number(terms[key]?.rate)||0)*Math.max(0,Number(terms[key]?.quantity)||0)]));
+    const total=ids.reduce((sum,key)=>sum+contributions[key],0);
+    if(total<=0)return json({error:'Total contribution must be greater than zero before shares can be calculated'},400);
+    const finalShares=Object.fromEntries(ids.map(key=>[key,0]));
+    const activeIds=ids.filter(key=>contributions[key]>0);let assigned=0;
+    activeIds.forEach((key,index)=>{const value=index===activeIds.length-1?Math.round((100-assigned)*100)/100:Math.round((contributions[key]/total*100)*100)/100;finalShares[key]=value;assigned+=value});
+    const shares=finalShares;
     await env.DB.prepare("INSERT INTO collabo_share_agreement(project_id,shares_json,final_shares_json,contribution_terms_json) VALUES(?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET shares_json=excluded.shares_json,final_shares_json=excluded.final_shares_json,contribution_terms_json=excluded.contribution_terms_json,updated_at=CURRENT_TIMESTAMP").bind(id,JSON.stringify(shares),JSON.stringify(finalShares),JSON.stringify(terms)).run();
     return json({saved:true,status:'draft',final_shares:finalShares,note:'Draft only. Individual participant acceptance is not yet implemented.'});
    }
