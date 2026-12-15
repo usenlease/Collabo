@@ -661,7 +661,7 @@ export default {
  return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,versions,current_version:currentVersion+(saved?.locked_at?0:1)});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
-    if(!ready)return json({error:'Agreement becomes editable when every required role is filled'},409);
+    if(!ready&&request.method!=='POST')return json({error:'Agreement becomes editable when every required role is filled'},409);
     if(request.method==='POST'){
      const actionData=await body(request),action=actionData?.action;
      const current=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
@@ -672,6 +672,7 @@ export default {
       return json({started:true,next_version:currentVersion+1,change_note:reason});
      }
      if(action!=='lock')return json({error:'Unsupported agreement action'},400);
+     if(!ready)return json({error:'Locking is available after every required collaborator position is filled'},409);
      if(current?.locked_at)return json({locked:true,final_shares:current.final_shares_json?JSON.parse(current.final_shares_json):{},version_number:currentVersion});
      if(!current?.final_shares_json)return json({error:'Save the contribution figures before locking final shares'},409);
      const projectDetails=await env.DB.prepare('SELECT title,location FROM projects WHERE id=?').bind(id).first();
