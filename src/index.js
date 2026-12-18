@@ -594,6 +594,10 @@ export default {
     if(!needs.length||needs.length>10||needs.some(n=>!n||!clean(n.item_name,120)||!Number.isInteger(n.quantity)||n.quantity<1||n.quantity>10000||(n.rate_amount!==null&&n.rate_amount!==undefined&&(!Number.isFinite(Number(n.rate_amount))||Number(n.rate_amount)<0))||!['hour','day','month','project','item'].includes(n.rate_period||'project')))return json({error:'Enter 1–10 valid roles, quantities and payment terms'},400);if(invalidDocumentRequirements(needs))return json({error:'For every role requiring documents, list 1–5 unique document names.'},400);
     const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_needs'").first();
     if(!table)return json({error:'Role database setup is incomplete'},503);
+    const roleColumns=new Set((await env.DB.prepare('PRAGMA table_info(project_needs)').all()).results.map(c=>c.name));
+    for(const [column,definition] of [['rate_period',"TEXT NOT NULL DEFAULT 'project'"],['documents_required','INTEGER NOT NULL DEFAULT 0'],['documents_list',"TEXT NOT NULL DEFAULT ''"]]){
+     if(!roleColumns.has(column))await env.DB.prepare('ALTER TABLE project_needs ADD COLUMN '+column+' '+definition).run().catch(e=>{if(!String(e).includes('duplicate column name'))throw e});
+    }
     const existing=(await env.DB.prepare('SELECT id,item_name,quantity FROM project_needs WHERE project_id=? ORDER BY position').bind(id).all()).results;
     if(request.method==='POST'){
      if(existing.length)return json({error:'This project already has saved roles; existing roles were not changed'},409);
@@ -601,7 +605,7 @@ export default {
      return json({saved:true,role_count:needs.length},201);
     }
     const appsTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='role_applications'").first();
-    const applications=appsTable?(await env.DB.prepare('SELECT need_id,status,COALESCE(SUM(CASE WHEN status=\'approved\' THEN offered_quantity ELSE 0 END),0) AS approved FROM role_applications WHERE project_id=? GROUP BY need_id').bind(id).all()).results:[];
+    const applications=appsTable?(await env.DB.prepare('SELECT need_id,COALESCE(SUM(CASE WHEN status=\'approved\' THEN offered_quantity ELSE 0 END),0) AS approved FROM role_applications WHERE project_id=? GROUP BY need_id').bind(id).all()).results:[];
     const byNeed=new Map(applications.map(a=>[a.need_id,a]));
     const submittedIds=new Set(needs.map(n=>n.id).filter(Boolean));
     for(const old of existing){
@@ -618,7 +622,7 @@ export default {
      else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', ')));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
-    await env.DB.batch(statements);
+    try{await env.DB.batch(statements)}catch(e){console.error('Role edit failed',id,String(e));return json({error:'Unable to save role changes. Existing roles were preserved. Please retry or contact support.'},500)}
     return json({saved:true,role_count:needs.length});
    }
    if(url.pathname==='/api/notifications'&&request.method==='GET'){
