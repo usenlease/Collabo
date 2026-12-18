@@ -134,6 +134,7 @@
   if(match[2]!==undefined){
    sessionStorage.setItem('cc-pending-chat-target',JSON.stringify({projectId:match[1],messageId:match[2]||null}));
   }
+  if(!target.includes('/chat'))sessionStorage.setItem('cc-pending-card-target',JSON.stringify({projectId:match[1],kind:'legacy',title:n.title,message:n.message}));
   closePanel();
   if(location.hash!==hash)location.hash=hash;
   else window.dispatchEvent(new Event('hashchange'));
