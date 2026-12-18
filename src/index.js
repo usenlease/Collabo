@@ -608,6 +608,7 @@ export default {
     const applications=appsTable?(await env.DB.prepare('SELECT need_id,COALESCE(SUM(CASE WHEN status=\'approved\' THEN offered_quantity ELSE 0 END),0) AS approved FROM role_applications WHERE project_id=? GROUP BY need_id').bind(id).all()).results:[];
     const byNeed=new Map(applications.map(a=>[a.need_id,a]));
     const submittedIds=new Set(needs.map(n=>n.id).filter(Boolean));
+    if(submittedIds.size!==needs.filter(n=>n.id).length)return json({error:'Duplicate role records. Refresh and try again.'},400);
     for(const old of existing){
      const a=byNeed.get(old.id);
      if(!submittedIds.has(old.id)&&a)return json({error:'A role with submitted applications cannot be removed. Keep it and update its details instead.'},409);
@@ -618,8 +619,8 @@ export default {
     const statements=[];
     for(let i=0;i<needs.length;i++){
      const n=needs[i],name=clean(n.item_name,120),details=clean(n.details,1000);
-     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET position=?,item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=?,documents_list=? WHERE id=? AND project_id=?').bind(i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', '),n.id,id));
-     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,i+1,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', ')));
+     if(n.id)statements.push(env.DB.prepare('UPDATE project_needs SET item_name=?,quantity=?,details=?,rate_amount=?,currency=?,rate_period=?,documents_required=?,documents_list=? WHERE id=? AND project_id=?').bind(name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', '),n.id,id));
+     else statements.push(env.DB.prepare('INSERT INTO project_needs(id,project_id,position,item_name,quantity,details,rate_amount,currency,rate_period,documents_required,documents_list) VALUES(?,?,(SELECT COALESCE(MAX(position),0)+1 FROM project_needs WHERE project_id=?),?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),id,id,name,n.quantity,details,n.rate_amount===null||n.rate_amount===undefined?null:Number(n.rate_amount),'USD',n.rate_period||'project',n.documents_required?1:0,documentNames(n.documents_list).join(', ')));
     }
     for(const old of existing)if(!submittedIds.has(old.id))statements.push(env.DB.prepare('DELETE FROM project_needs WHERE id=? AND project_id=?').bind(old.id,id));
     try{await env.DB.batch(statements)}catch(e){console.error('Role edit failed',id,String(e));return json({error:'Unable to save role changes. Existing roles were preserved. Please retry or contact support.'},500)}
