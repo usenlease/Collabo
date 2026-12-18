@@ -139,13 +139,13 @@
   refreshInFlight=true;
   try{
    const data=await request('/notifications');
-   items=data.notifications||[];
+   items=(data.notifications||[]).filter(n=>!n.read_at);
    const unreadItems=items.filter(n=>!n.read_at);
    if(initialized){const fresh=unreadItems.filter(n=>!knownUnreadIds.has(n.id));fresh.slice(0,3).forEach(showToast);if(fresh.length)announce();}
    knownUnreadIds=new Set(unreadItems.map(n=>n.id));initialized=true;
    count.textContent=String(data.unread||0);
    count.style.display=data.unread?'inline':'none';
-   list.innerHTML=items.length?items.map(n=>'<button type="button" data-notification="'+escapeHtml(n.id)+'" style="display:block;width:100%;text-align:left;margin:6px 0;padding:10px;border-radius:8px;background:'+(n.read_at?'#f4f6f5':'#fff6cc')+'"><strong>'+escapeHtml(n.title)+'</strong><span style="display:block;font-size:14.95px">'+escapeHtml(n.message)+'</span></button>').join(''):'No notifications yet.';
+   list.innerHTML=items.length?items.map(n=>'<button type="button" data-notification="'+escapeHtml(n.id)+'" style="display:block;width:100%;text-align:left;margin:6px 0;padding:10px;border-radius:8px;background:'+(n.read_at?'#f4f6f5':'#fff6cc')+'"><strong>'+escapeHtml(n.title)+'</strong><span style="display:block;font-size:14.95px">'+escapeHtml(n.message)+'</span></button>').join(''):'No new notifications.';
   }catch(e){list.textContent=e.message}finally{refreshInFlight=false}
  }
  function closePanel(){panel.hidden=true;bell.setAttribute('aria-expanded','false')}
@@ -166,6 +166,10 @@
   const n=items.find(x=>x.id===button.dataset.notification);if(!n)return;
   try{await request('/notifications/'+encodeURIComponent(n.id)+'/read',{method:'POST'});}catch(e){list.textContent=e.message;return}
   panel.hidden=true;bell.setAttribute('aria-expanded','false');
+  items=items.filter(x=>x.id!==n.id);
+  button.remove();
+  if(!items.length)list.textContent='No new notifications.';
+  const remaining=Math.max(0,Number(count.textContent||0)-1);count.textContent=String(remaining);count.style.display=remaining?'inline':'none';
   navigateToNotification(n);
   await refresh();
  });
