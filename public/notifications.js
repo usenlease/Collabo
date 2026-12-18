@@ -114,6 +114,8 @@
  const toast=document.createElement('div');toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');toast.style.cssText='position:fixed;right:16px;top:90px;z-index:9999;max-width:min(350px,90vw);pointer-events:none';document.body.appendChild(toast);
  function navigateToNotification(n){
   const target=String(n.link||'');
+  const detail=/^#project\/([a-f0-9-]{36})\/(role|exit)\/([a-f0-9-]{36})$/.exec(target);
+  if(detail){sessionStorage.setItem('cc-pending-card-target',JSON.stringify({projectId:detail[1],kind:detail[2],id:detail[3]}));closePanel();const hash='#project/'+detail[1];if(location.hash!==hash)location.hash=hash;else window.dispatchEvent(new Event('hashchange'));return}
   const match=/^#project\/([a-f0-9-]{36})(?:\/chat(?:\/([a-f0-9-]{36}))?)?$/.exec(target);
   if(!match){if(target.startsWith('#'))location.hash=target;return}
   const hash='#project/'+match[1];

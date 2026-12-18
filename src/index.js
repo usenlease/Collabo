@@ -790,7 +790,7 @@ export default {
     const firstName=String(applicantProfile.first_name||'').trim(),lastName=String(applicantProfile.last_name||'').trim();
     if(!firstName||!lastName)return json({error:'Your account must have your registered first and last name before you can apply. Update your account profile and try again.',code:'PROFILE_NAME_REQUIRED'},422);
     const b=await body(request);
-    const n=await env.DB.prepare('SELECT id,quantity,documents_required,documents_list FROM project_needs WHERE id=? AND project_id=?').bind(b?.need_id,rolesRoute[1]).first();
+    const n=await env.DB.prepare('SELECT id,item_name,quantity,documents_required,documents_list FROM project_needs WHERE id=? AND project_id=?').bind(b?.need_id,rolesRoute[1]).first();
     if(!n)return json({error:'Choose a listed role or resource'},400);if(n.documents_required){const requiredNames=documentNames(n.documents_list),docs=(await env.DB.prepare('SELECT file_name FROM role_application_documents WHERE project_id=? AND need_id=? AND applicant_clerk_id=?').bind(rolesRoute[1],n.id,user).all()).results||[];if(!requiredNames.length||requiredNames.length>5||requiredNames.some(label=>!docs.some(d=>d.file_name.startsWith(label+' — ')))||docs.length!==requiredNames.length)return json({error:'Upload every document requested for this role before applying.'},400);}
     const previous=await env.DB.prepare("SELECT id,status FROM role_applications WHERE project_id=? AND need_id=? AND applicant_clerk_id=? LIMIT 1").bind(rolesRoute[1],n.id,user).first();
     if(previous)return json({error:'You already submitted an application for this particular role.',code:'ROLE_ALREADY_APPLIED',status:previous.status},409);
@@ -801,7 +801,7 @@ export default {
     if(!Number.isInteger(qty)||qty<1||qty>n.quantity||!Number.isFinite(amount)||amount<0||!['hour','day','month','project','item'].includes(b.rate_period)||b.currency!=='USD'||!clean(b.experience,2000))return json({error:'Enter valid experience, quantity, currency and rate'},400);
     try{await env.DB.prepare('INSERT INTO role_applications(id,project_id,need_id,applicant_clerk_id,experience,offered_quantity,rate_amount,currency,rate_period,message) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),rolesRoute[1],n.id,user,clean(b.experience,2000),qty,amount,b.currency,b.rate_period,clean(b.message,2000)).run();}
     catch(e){console.error('Role application insert failed',e);return json({error:'Your application could not be saved. Your entered information is preserved; please try again or contact support.',code:'ROLE_APPLICATION_SAVE_FAILED'},503)}
-    try{await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),p.owner_clerk_id,'New collaborator application',clean(n.item_name,120)+' has applied to join your Collabo.','#project/'+rolesRoute[1]).run();}catch(e){console.error('Application notification failed',e)}
+    try{await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),p.owner_clerk_id,'New collaborator application',clean(n.item_name,120)+' has applied to join your Collabo.','#project/'+rolesRoute[1]+'/role/'+n.id).run();}catch(e){console.error('Application notification failed',e)}
     return json({submitted:true},201);
    }
    if(rolesRoute&&request.method==='GET'){
@@ -832,7 +832,7 @@ export default {
    }
    const decision=/^\/api\/projects\/([a-f0-9-]{36})\/role-applications\/([a-f0-9-]{36})$/.exec(url.pathname);
    if(decision&&request.method==='PUT'){
-    const a=await env.DB.prepare("SELECT a.id,a.status,a.applicant_clerk_id,a.rate_amount,p.owner_clerk_id,p.status AS project_status FROM role_applications a JOIN projects p ON p.id=a.project_id WHERE a.id=? AND a.project_id=?").bind(decision[2],decision[1]).first();
+    const a=await env.DB.prepare("SELECT a.id,a.need_id,a.status,a.applicant_clerk_id,a.rate_amount,p.owner_clerk_id,p.status AS project_status FROM role_applications a JOIN projects p ON p.id=a.project_id WHERE a.id=? AND a.project_id=?").bind(decision[2],decision[1]).first();
     if(!a)return json({error:'Application not found'},404);
     if(a.applicant_clerk_id!==user)return json({error:'You can edit only your own application'},403);
     if(a.status!=='pending'||a.project_status!=='open')return json({error:'Only pending applications for open Collabos can be edited'},409);
@@ -842,7 +842,7 @@ export default {
     if(!updated.meta.changes)return json({error:'Application is no longer pending'},409);
     if(amount!==Number(a.rate_amount)){
      const notice='A collaborator changed their proposed rate from USD '+Number(a.rate_amount).toFixed(2)+' to USD '+amount.toFixed(2)+'.';
-     try{await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),a.owner_clerk_id,'Collaborator bid revised',notice,'#project/'+decision[1]).run()}catch(e){console.error('Bid revision notification failed',e)}
+     try{await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),a.owner_clerk_id,'Collaborator bid revised',notice,'#project/'+decision[1]+'/role/'+a.need_id).run()}catch(e){console.error('Bid revision notification failed',e)}
     }
     return json({updated:true,rate_amount:amount,currency:'USD'});
    }
@@ -865,7 +865,7 @@ export default {
      ?await env.DB.prepare("UPDATE role_applications SET status=?,approved_at=datetime('now'),updated_at=datetime('now') WHERE id=? AND status='pending'").bind(b.status,a.id).run()
      :await env.DB.prepare("UPDATE role_applications SET status=?,updated_at=datetime('now') WHERE id=? AND status='pending'").bind(b.status,a.id).run();
     if(!result.meta.changes)return json({error:'Application already decided'},409);
-    try{await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),a.applicant_clerk_id,b.status==='approved'?'Application approved':'Application rejected','Your application for '+a.item_name+(b.status==='approved'?' has been approved. You can now join the Collabo Group Chat.':' was not approved.'),'#project/'+decision[1]).run();}catch(e){console.error('Decision notification failed',e)}
+    try{await env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),a.applicant_clerk_id,b.status==='approved'?'Application approved':'Application rejected','Your application for '+a.item_name+(b.status==='approved'?' has been approved. You can now join the Collabo Group Chat.':' was not approved.'),'#project/'+decision[1]+'/role/'+a.need_id).run();}catch(e){console.error('Decision notification failed',e)}
     return json({updated:true,status:b.status});
    }
    // Initiator-only exit planning. Requests are recorded but do not automatically
@@ -938,7 +938,7 @@ export default {
      const pending=await env.DB.prepare("SELECT id FROM collabo_collaborator_exits WHERE project_id=? AND application_id=? AND status='pending' LIMIT 1").bind(exits[1],applicationId).first();
      if(pending)return json({error:'A departure request is already pending'},409);
      const id=crypto.randomUUID();
-     await env.DB.batch([env.DB.prepare("INSERT INTO collabo_collaborator_exits(id,project_id,applicant_clerk_id,application_id,requested_by,request_type,status,reason) VALUES(?,?,?,?,?,?,'pending',?)").bind(id,exits[1],target,applicationId,user,b.request_type,reason),env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),b.request_type==='termination'?target:project.owner_clerk_id,b.request_type==='termination'?'Termination request received':'Withdrawal request received',reason+' — Open the Collabo to respond.','#project/'+exits[1])]);
+     await env.DB.batch([env.DB.prepare("INSERT INTO collabo_collaborator_exits(id,project_id,applicant_clerk_id,application_id,requested_by,request_type,status,reason) VALUES(?,?,?,?,?,?,'pending',?)").bind(id,exits[1],target,applicationId,user,b.request_type,reason),env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),b.request_type==='termination'?target:project.owner_clerk_id,b.request_type==='termination'?'Termination request received':'Withdrawal request received',reason+' — Open the Collabo to respond.','#project/'+exits[1]+'/exit/'+id)]);
      return json({id,status:'pending',review_required:true},201);
     }
     if(request.method==='PATCH'&&exits[2]){
@@ -956,7 +956,7 @@ export default {
      if(next==='completed')statements.push(env.DB.prepare("UPDATE role_applications SET status='withdrawn',updated_at=datetime('now') WHERE id=? AND project_id=? AND applicant_clerk_id=? AND status='approved'").bind(exit.application_id,exits[1],exit.applicant_clerk_id));
      statements.push(env.DB.prepare("UPDATE collabo_collaborator_exits SET status=?,initiator_note=?,resolved_at=datetime('now'),resolved_by=? WHERE id=? AND project_id=? AND status='pending'").bind(next,note,user,exits[2],exits[1]));
      if(next==='completed'){
-      const role=await env.DB.prepare("SELECT n.item_name,a.offered_quantity FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.status='approved'").bind(exit.application_id,exits[1]).first();
+      const role=await env.DB.prepare("SELECT n.id AS need_id,n.item_name,a.offered_quantity FROM role_applications a JOIN project_needs n ON n.id=a.need_id WHERE a.id=? AND a.project_id=? AND a.status='approved'").bind(exit.application_id,exits[1]).first();
       if(!role)return json({error:'Role is no longer approved'},409);
       let name='A collaborator';
       if(env.CLERK_SECRET_KEY)try{
@@ -967,7 +967,7 @@ export default {
       const messageId=exits[2];
       // Deterministic chat ID makes concurrent approvals fail atomically rather than duplicate alerts.
       statements.push(env.DB.prepare("INSERT INTO project_team_messages(id,project_id,sender_clerk_id,body) VALUES(?,?,?,?)").bind(messageId,exits[1],project.owner_clerk_id,message));
-      statements.push(env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),recipient.id,CASE WHEN recipient.id=? THEN 'Role vacancy: replacement needed' ELSE 'Collaborator departure' END,?,? FROM (SELECT DISTINCT applicant_clerk_id AS id FROM role_applications WHERE project_id=? AND status='approved' UNION SELECT ? AS id) recipient").bind(project.owner_clerk_id,message,'#project/'+exits[1],exits[1],project.owner_clerk_id));
+      statements.push(env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),recipient.id,CASE WHEN recipient.id=? THEN 'Role vacancy: replacement needed' ELSE 'Collaborator departure' END,?,? FROM (SELECT DISTINCT applicant_clerk_id AS id FROM role_applications WHERE project_id=? AND status='approved' UNION SELECT ? AS id) recipient").bind(project.owner_clerk_id,message,'#project/'+exits[1]+'/role/'+role.need_id,exits[1],project.owner_clerk_id));
      }
      await env.DB.batch(statements);
      return json({status:next,access_revoked:next==='completed'});
