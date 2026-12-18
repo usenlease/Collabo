@@ -711,12 +711,14 @@ export default {
      participantMap[project.owner_clerk_id].contribution+=initiatorAmount;
      participantMap[project.owner_clerk_id].roles.unshift({role:'Initiator',rate:Number(initiatorTerm.rate)||0,unit:initiatorTerm.unit,quantity:Number(initiatorTerm.quantity)||0,amount:initiatorAmount});
      const totalContribution=participants.reduce((sum,p)=>sum+p.contribution,0);
-     groups.push({title:'Initiator',total:initAmount,share:totalContribution>0?initAmount/totalContribution*100:0});
+     groups.push({title:'Initiator',total:initiatorAmount,share:totalContribution>0?initiatorAmount/totalContribution*100:0});
      groups.forEach(g=>g.share=totalContribution>0?g.total/totalContribution*100:0);
      const versionNumber=currentVersion+1,lockedAt=new Date().toISOString(),changeNote=clean(actionData.change_note||current.change_note||'',500)||(versionNumber===1?'Initial agreement':'Updated agreement');
      const snapshot={project_id:id,project_title:projectDetails?.title||'Cloud Collabo project',project_location:projectDetails?.location||'',initiator_name:participantMap[project.owner_clerk_id].name,version:versionNumber,locked_at:lockedAt,locked_by:user,change_note:changeNote,total_contribution:totalContribution,total_share:participants.reduce((sum,p)=>sum+p.share,0),participants,groups};
-     await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=CURRENT_TIMESTAMP,locked_by=? WHERE project_id=?").bind(user,id).run();
-     await env.DB.prepare('INSERT INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,versionNumber,JSON.stringify(snapshot),user).run();
+     await env.DB.batch([
+      env.DB.prepare('INSERT INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,versionNumber,JSON.stringify(snapshot),user),
+      env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=CURRENT_TIMESTAMP,locked_by=? WHERE project_id=?").bind(user,id)
+     ]);
      return json({locked:true,final_shares:finalShares,version_number:versionNumber});
     }
     const existingLock=await env.DB.prepare('SELECT locked_at FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
