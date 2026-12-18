@@ -3,6 +3,18 @@
  const bell=document.getElementById('cc-notification-bell'),panel=document.getElementById('cc-notification-panel'),count=document.getElementById('cc-notification-count'),list=document.getElementById('cc-notification-list');
  if(!bell||!panel)return;
  const escapeHtml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ function relativeTime(value,now=Date.now()){
+  const raw=String(value||'').trim();
+  const timestamp=Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)?raw.replace(' ','T')+'Z':raw);
+  if(!Number.isFinite(timestamp))return '';
+  const minutes=Math.max(0,Math.floor((now-timestamp)/60000));
+  if(minutes<1)return 'Just now';
+  if(minutes<60)return minutes+' min ago';
+  const hours=Math.floor(minutes/60);
+  if(hours<24)return hours+' hr ago';
+  const days=Math.floor(hours/24);
+  return days+' day'+(days===1?'':'s')+' ago';
+ }
  let audioMode=localStorage.getItem('cc-notification-audio-mode')||(localStorage.getItem('cc-notification-sound')==='on'?'voice':'silent');
  if(!['voice','beep','silent'].includes(audioMode))audioMode='silent';
  let audioContext=null;
@@ -147,7 +159,7 @@
    knownUnreadIds=new Set(unreadItems.map(n=>n.id));initialized=true;
    count.textContent=String(data.unread||0);
    count.style.display=data.unread?'inline':'none';
-   list.innerHTML=items.length?items.map(n=>'<button type="button" data-notification="'+escapeHtml(n.id)+'" style="display:block;width:100%;text-align:left;margin:6px 0;padding:10px;border-radius:8px;background:'+(n.read_at?'#f4f6f5':'#fff6cc')+'"><strong>'+escapeHtml(n.title)+'</strong><span style="display:block;font-size:14.95px">'+escapeHtml(n.message)+'</span></button>').join(''):'No new notifications.';
+   list.innerHTML=items.length?items.map(n=>'<button type="button" data-notification="'+escapeHtml(n.id)+'" style="display:block;width:100%;text-align:left;margin:6px 0;padding:10px;border-radius:8px;background:'+(n.read_at?'#f4f6f5':'#fff6cc')+'"><strong>'+escapeHtml(n.title)+'</strong><span style="display:block;font-size:14.95px">'+escapeHtml(n.message)+'</span><small style="display:block;margin-top:5px;color:#52675a;font-size:12px">'+escapeHtml(relativeTime(n.created_at))+'</small></button>').join(''):'No new notifications.';
   }catch(e){list.textContent=e.message}finally{refreshInFlight=false}
  }
  function closePanel(){panel.hidden=true;bell.setAttribute('aria-expanded','false')}
