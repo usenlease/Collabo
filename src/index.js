@@ -732,7 +732,7 @@ export default {
           const reason=clean(input.reason||'',500);if(!reason)return json({error:'Provide proposed changes'},400);
           if(revision)return json({error:'A request already exists for this version'},409);
           const rid=crypto.randomUUID();
-          await env.DB.batch([env.DB.prepare("INSERT INTO agreement_revision_requests(id,project_id,version,requester,reason,electorate) VALUES(?,?,?,?,?,?)").bind(rid,id,currentVersion,user,reason,electorate),env.DB.prepare("INSERT INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,'agree')").bind(rid,user),...voters.filter(v=>v!==user).map(v=>env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),v,'New agreement version request',reason,'#project/'+id))]);
+          await env.DB.batch([env.DB.prepare("INSERT INTO agreement_revision_requests(id,project_id,version,requester,reason,electorate) VALUES(?,?,?,?,?,?)").bind(rid,id,currentVersion,user,reason,electorate),env.DB.prepare("INSERT INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,'agree')").bind(rid,user),...voters.filter(v=>v!==user).map(v=>env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),v,'Agreement revision request',reason,'#project/'+id))]);
           return json({requested:true});
         }
         if(!revision||input.request_id!==revision.id||revision.electorate!==electorate)return json({error:'Request or membership changed'},409);
