@@ -716,6 +716,31 @@ export default {
     const versionRows=(await env.DB.prepare('SELECT version_number,snapshot_json,locked_at,locked_by FROM collabo_share_agreement_versions WHERE project_id=? ORDER BY version_number DESC').bind(id).all()).results||[];
     const versions=versionRows.map(v=>{let snapshot={};try{snapshot=JSON.parse(v.snapshot_json)}catch{}return {version_number:v.version_number,locked_at:v.locked_at,locked_by:v.locked_by,change_note:snapshot.change_note||'',snapshot}});
     let currentVersion=versionRows.length?Math.max(...versionRows.map(v=>Number(v.version_number)||0)):0;
+    const voters=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])].sort();
+    const electorate=JSON.stringify(voters);
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS agreement_revision_requests (id TEXT PRIMARY KEY,project_id TEXT NOT NULL,version INTEGER NOT NULL,requester TEXT NOT NULL,reason TEXT NOT NULL,electorate TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,consumed INTEGER DEFAULT 0)").run();
+    await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS revision_one_open ON agreement_revision_requests(project_id,version) WHERE consumed=0").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS agreement_revision_votes (request_id TEXT NOT NULL,voter TEXT NOT NULL,decision TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(request_id,voter))").run();
+    const revision=await env.DB.prepare("SELECT * FROM agreement_revision_requests WHERE project_id=? AND version=? AND consumed=0").bind(id,currentVersion).first();
+    const votes=revision?(await env.DB.prepare("SELECT voter,decision,created_at FROM agreement_revision_votes WHERE request_id=?").bind(revision.id).all()).results:[];
+    const unanimous=!!(revision&&revision.electorate===electorate&&voters.every(v=>votes.some(x=>x.voter===v&&x.decision==='agree')));
+    if(request.method==='POST'){
+      const input=await request.clone().json().catch(()=>({}));
+      if(['request-version','vote-version'].includes(input.action)){
+        if(!saved?.locked_at||!currentVersion)return json({error:'A locked agreement is required'},409);
+        if(input.action==='request-version'){
+          const reason=clean(input.reason||'',500);if(!reason)return json({error:'Provide proposed changes'},400);
+          if(revision)return json({error:'A request already exists for this version'},409);
+          const rid=crypto.randomUUID();
+          await env.DB.batch([env.DB.prepare("INSERT INTO agreement_revision_requests(id,project_id,version,requester,reason,electorate) VALUES(?,?,?,?,?,?)").bind(rid,id,currentVersion,user,reason,electorate),env.DB.prepare("INSERT INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,'agree')").bind(rid,user),...voters.filter(v=>v!==user).map(v=>env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),v,'New agreement version request',reason,'#project/'+id))]);
+          return json({requested:true});
+        }
+        if(!revision||input.request_id!==revision.id||revision.electorate!==electorate)return json({error:'Request or membership changed'},409);
+        if(!['agree','decline'].includes(input.decision))return json({error:'Invalid decision'},400);
+        await env.DB.prepare("INSERT OR IGNORE INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,?)").bind(revision.id,user,input.decision).run();
+        return json({voted:true});
+      }
+    }
     if(request.method==='GET'){
  const participant_names=Object.create(null);
  const ids=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])];
@@ -730,7 +755,7 @@ export default {
   await env.DB.prepare('INSERT OR IGNORE INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,1,JSON.stringify(snapshot),saved.locked_by||project.owner_clerk_id).run();
   const item={version_number:1,locked_at:saved.locked_at,locked_by:saved.locked_by,change_note:snapshot.change_note,snapshot};versions.push(item);currentVersion=1;
  }
- return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,change_note:saved?.change_note||'',versions,current_version:currentVersion+(saved?.locked_at?0:1)});
+ return json({revision:revision?{id:revision.id,reason:revision.reason,requester:revision.requester,votes,eligible:voters,unanimous,stale:revision.electorate!==electorate}:null,viewer_id:user,needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,change_note:saved?.change_note||'',versions,current_version:currentVersion+(saved?.locked_at?0:1)});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready&&request.method!=='POST')return json({error:'Agreement becomes editable when every required role is filled'},409);
@@ -739,8 +764,9 @@ export default {
      const current=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,locked_at,change_note FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
      if(action==='new-version'){
       if(!current?.locked_at)return json({error:'Lock the current agreement before starting a new version'},409);
-      const reason=clean(actionData.change_note||'',500);if(!reason)return json({error:'Provide a reason for this new agreement version'},400);
-      await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=NULL,locked_by=NULL,change_note=?,updated_at=CURRENT_TIMESTAMP WHERE project_id=?").bind(reason,id).run();
+      if(!unanimous)return json({error:'All participants must approve a version request first'},409);
+      const reason=revision.reason;if(!reason)return json({error:'Provide a reason for this new agreement version'},400);
+      await env.DB.batch([env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=NULL,locked_by=NULL,change_note=?,updated_at=CURRENT_TIMESTAMP WHERE project_id=? AND locked_at IS NOT NULL").bind(reason,id),env.DB.prepare("UPDATE agreement_revision_requests SET consumed=1 WHERE id=?").bind(revision.id)]);
       return json({started:true,next_version:currentVersion+1,change_note:reason});
      }
      if(action!=='lock')return json({error:'Unsupported agreement action'},400);
