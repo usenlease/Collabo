@@ -462,6 +462,37 @@ export default {
     return json({reported:true},201);
    }
 
+
+   const contributionRoute=/^\/api\/projects\/([a-f0-9-]{36})\/contribution-progress$/.exec(url.pathname);
+   if(contributionRoute&&['GET','POST'].includes(request.method)){
+    const id=contributionRoute[1],p=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(id).first();
+    if(!p)return json({error:'Project not found'},404);
+    const owner=p.owner_clerk_id===user, members=(await env.DB.prepare("SELECT DISTINCT applicant_clerk_id AS id FROM role_applications WHERE project_id=? AND status='approved'").bind(id).all()).results.map(x=>x.id);
+    if(!owner&&!members.includes(user))return json({error:'Approved members only'},403);
+    const exists=await env.DB.prepare("SELECT name FROM sqlite_master WHERE name='collabo_share_agreement_versions'").first();
+    const a=exists?await env.DB.prepare("SELECT v.version_number,v.snapshot_json FROM collabo_share_agreement_versions v JOIN collabo_share_agreement a ON a.project_id=v.project_id WHERE v.project_id=? AND a.locked_at IS NOT NULL ORDER BY v.version_number DESC LIMIT 1").bind(id).first():null;
+    if(!a)return json({error:'Lock an agreement first'},409);
+    const version=a.version_number,snapshot=JSON.parse(a.snapshot_json),participants=snapshot.participants||[];
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_contribution_progress(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,version INTEGER NOT NULL,member_id TEXT NOT NULL,role_index INTEGER NOT NULL,quantity REAL NOT NULL,evidence TEXT NOT NULL,status TEXT NOT NULL,submitted_at TEXT NOT NULL,reviewer TEXT,reviewed_at TEXT)").run();
+    const rows=(await env.DB.prepare("SELECT * FROM collabo_contribution_progress WHERE project_id=? AND version=? ORDER BY submitted_at,id").bind(id,version).all()).results;
+    const roles=participants.flatMap(person=>(person.roles||[]).map((role,index)=>({member_id:person.id,name:person.name,index,role:role.role,unit:role.unit,rate:role.rate,agreed:role.quantity,known:Number(role.quantity)>0&&Number(role.rate)>0&&Number(role.amount)>0})));
+    if(request.method==='POST'){
+     const b=await body(request);
+     if(b?.version!==version)return json({error:'Agreement version changed'},409);
+     if(b.action==='submit'){
+      const role=roles.find(x=>x.member_id===user&&x.index===b.index);
+      if(!role?.known||typeof b.quantity!=='number'||!Number.isFinite(b.quantity)||b.quantity<=0||b.quantity>role.agreed||!clean(b.evidence,500))return json({error:'Valid agreed role, positive quantity and evidence required'},400);
+      const result=await env.DB.prepare("INSERT INTO collabo_contribution_progress SELECT ?,?,?,?,?,?,?,'pending',datetime('now'),NULL,NULL WHERE ?+(SELECT COALESCE(SUM(quantity),0) FROM collabo_contribution_progress WHERE project_id=? AND version=? AND member_id=? AND role_index=? AND status IN ('pending','approved'))<=?").bind(crypto.randomUUID(),id,version,user,b.index,b.quantity,clean(b.evidence,500),b.quantity,id,version,user,b.index,role.agreed).run();
+      if(!result.meta.changes)return json({error:'Quantity exceeds remaining commitment'},409);
+     }else if(['approve','decline'].includes(b.action)){
+      const row=rows.find(x=>x.id===b.id);
+      if(!row||row.member_id===user||!(owner||row.member_id===p.owner_clerk_id))return json({error:'Independent authorized reviewer required'},403);
+      await env.DB.prepare("UPDATE collabo_contribution_progress SET status=?,reviewer=?,reviewed_at=datetime('now') WHERE id=? AND project_id=? AND version=? AND status='pending'").bind(b.action==='approve'?'approved':'declined',user,row.id,id,version).run();
+     }else return json({error:'Invalid action'},400);
+     return json({saved:true});
+    }
+    return json({version,owner,owner_id:p.owner_clerk_id,user,roles,rows,participants:participants.map(x=>({id:x.id,name:x.name,initial_share:x.share})),prior_versions_not_carried:version>1});
+   }
    const financeRoute=/^\/api\/projects\/([a-f0-9-]{36})\/financial-readiness$/.exec(url.pathname);
    if(financeRoute&&['GET','POST'].includes(request.method)){
     const id=financeRoute[1],p=await env.DB.prepare('SELECT owner_clerk_id,collabo_type FROM projects WHERE id=?').bind(id).first();
