@@ -461,6 +461,47 @@ export default {
     await env.DB.prepare("INSERT INTO collaboration_disputes(id,application_id,reporter_clerk_id,reason) VALUES(?,?,?,?)").bind(crypto.randomUUID(),disputeRoute[1],user,b.reason.trim()).run();
     return json({reported:true},201);
    }
+
+   const financeRoute=/^\/api\/projects\/([a-f0-9-]{36})\/financial-readiness$/.exec(url.pathname);
+   if(financeRoute&&['GET','POST'].includes(request.method)){
+    const id=financeRoute[1],p=await env.DB.prepare('SELECT owner_clerk_id,collabo_type FROM projects WHERE id=?').bind(id).first();
+    if(!p)return json({error:'Project not found'},404);
+    const owner=p.owner_clerk_id===user;
+    const members=(await env.DB.prepare("SELECT DISTINCT applicant_clerk_id AS id FROM role_applications WHERE project_id=? AND status='approved'").bind(id).all()).results.map(x=>x.id).filter(x=>x!==p.owner_clerk_id);
+    if(!owner&&!members.includes(user))return json({error:'Approved members only'},403);
+    if(p.collabo_type==='hiring')return json({error:'Hiring agreement verification is not yet supported'},409);
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_finance_readiness(project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, agreement_version INTEGER NOT NULL, bank TEXT NOT NULL, evidence TEXT NOT NULL, required_cents INTEGER NOT NULL, available_cents INTEGER NOT NULL, ledger_cents INTEGER NOT NULL, submitted_at INTEGER NOT NULL)").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS collabo_finance_attestations(project_id TEXT NOT NULL, revision TEXT NOT NULL, member_id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(project_id,revision,member_id,kind))").run();
+    const agreementTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE name='collabo_share_agreement_versions'").first();
+    const agreement=agreementTable?await env.DB.prepare("SELECT v.version_number,v.snapshot_json FROM collabo_share_agreement_versions v JOIN collabo_share_agreement a ON a.project_id=v.project_id WHERE v.project_id=? AND a.locked_at IS NOT NULL ORDER BY v.version_number DESC LIMIT 1").bind(id).first():null;
+    const version=agreement?.version_number||0,people=[p.owner_clerk_id,...members].sort();
+    const snapshotPeople=agreement?JSON.parse(agreement.snapshot_json).participants.map(x=>x.id).sort():[];
+    const validAgreement=version>0&&members.length>0&&JSON.stringify(people)===JSON.stringify(snapshotPeople);
+    let record=await env.DB.prepare('SELECT * FROM collabo_finance_readiness WHERE project_id=?').bind(id).first();
+    const signatureRevision='agreement:'+version;
+    const attest=async(rev,kind)=>(await env.DB.prepare('SELECT member_id FROM collabo_finance_attestations WHERE project_id=? AND revision=? AND kind=?').bind(id,rev,kind).all()).results.map(x=>x.member_id);
+    let signatures=await attest(signatureRevision,'agreement');
+    let signed=validAgreement&&people.every(x=>signatures.includes(x));
+    if(request.method==='POST'){
+     const b=await body(request);
+     if(b?.action==='sign'){
+      if(!validAgreement||b.version!==version)return json({error:'Current locked agreement required'},409);
+      await env.DB.prepare('INSERT OR IGNORE INTO collabo_finance_attestations VALUES(?,?,?,?)').bind(id,signatureRevision,user,'agreement').run();
+     }else if(b?.action==='submit'){
+      if(!owner||!signed)return json({error:'Initiator and all agreement confirmations required'},403);
+      const amounts=[b.required,b.available,b.ledger].map(x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1e9?Math.round(x*100):null);
+      if(amounts.includes(null)||!clean(b.bank,120)||!clean(b.evidence,500))return json({error:'Enter USD amounts, bank name and independently checkable evidence reference'},400);
+      await env.DB.prepare('INSERT INTO collabo_finance_readiness VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,agreement_version=excluded.agreement_version,bank=excluded.bank,evidence=excluded.evidence,required_cents=excluded.required_cents,available_cents=excluded.available_cents,ledger_cents=excluded.ledger_cents,submitted_at=excluded.submitted_at').bind(id,crypto.randomUUID(),version,clean(b.bank,120),clean(b.evidence,500),...amounts,Date.now()).run();
+     }else if(b?.action==='review'){
+      if(owner||!signed||!record||record.agreement_version!==version||record.revision!==b.revision||Date.now()-record.submitted_at>86400000)return json({error:'Current evidence and independent collaborator review required'},409);
+      await env.DB.prepare('INSERT OR IGNORE INTO collabo_finance_attestations VALUES(?,?,?,?)').bind(id,record.revision,user,'review').run();
+     }else return json({error:'Invalid action'},400);
+     return json({saved:true});
+    }
+    const reviews=record?await attest(record.revision,'review'):[];
+    const verified=!!(signed&&record&&record.agreement_version===version&&Date.now()-record.submitted_at<=86400000&&members.every(x=>reviews.includes(x)));
+    return json({owner,version,valid_agreement:validAgreement,signed,has_signed:signatures.includes(user),signature_count:people.filter(x=>signatures.includes(x)).length,member_count:people.length,record,has_reviewed:reviews.includes(user),review_count:members.filter(x=>reviews.includes(x)).length,bank_verified:verified,capital_verified:verified&&record.available_cents>=record.required_cents,reconciled:verified&&record.available_cents===record.ledger_cents});
+   }
    const stageRoute=/^\/api\/projects\/([a-f0-9-]{36})\/lifecycle$/.exec(url.pathname);
    if(stageRoute&&request.method==='PATCH'){
     const owner=await env.DB.prepare('SELECT owner_clerk_id FROM projects WHERE id=?').bind(stageRoute[1]).first();
@@ -470,6 +511,17 @@ export default {
     if(!['posted','open','ongoing','closed'].includes(b?.stage))return json({error:'Invalid project stage'},400);
     const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='project_lifecycle'").first();
     if(!table)return json({error:'Project stage updates are being configured'},503);
+
+    if(b.stage==='ongoing'){
+     const current=await env.DB.prepare("SELECT stage FROM project_lifecycle WHERE project_id=?").bind(stageRoute[1]).first();
+     if(current?.stage!=='ongoing'){
+      const id=stageRoute[1];
+      const result=await env.DB.prepare("SELECT name FROM sqlite_master WHERE name='collabo_finance_readiness'").first();
+      if(!result)return json({error:'Complete financial readiness before commencement'},409);
+      const ready=await env.DB.prepare("SELECT f.project_id FROM collabo_finance_readiness f JOIN collabo_share_agreement a ON a.project_id=f.project_id JOIN collabo_share_agreement_versions v ON v.project_id=f.project_id AND v.version_number=f.agreement_version WHERE f.project_id=? AND a.locked_at IS NOT NULL AND v.version_number=(SELECT MAX(version_number) FROM collabo_share_agreement_versions WHERE project_id=f.project_id) AND f.submitted_at>=? AND f.available_cents>=f.required_cents AND f.available_cents=f.ledger_cents AND EXISTS(SELECT 1 FROM role_applications WHERE project_id=f.project_id AND status='approved') AND EXISTS(SELECT 1 FROM collabo_finance_attestations t WHERE t.project_id=f.project_id AND t.revision='agreement:'||f.agreement_version AND t.member_id=? AND t.kind='agreement') AND NOT EXISTS(SELECT 1 FROM role_applications r WHERE r.project_id=f.project_id AND r.status='approved' AND (NOT EXISTS(SELECT 1 FROM collabo_finance_attestations t WHERE t.project_id=f.project_id AND t.revision=f.revision AND t.member_id=r.applicant_clerk_id AND t.kind='review') OR NOT EXISTS(SELECT 1 FROM collabo_finance_attestations t WHERE t.project_id=f.project_id AND t.revision='agreement:'||f.agreement_version AND t.member_id=r.applicant_clerk_id AND t.kind='agreement')))").bind(id,Date.now()-86400000,user).first();
+      if(!ready)return json({error:'Financial readiness incomplete or evidence expired'},409);
+     }
+    }
     await env.DB.prepare("INSERT INTO project_lifecycle(project_id,stage) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET stage=excluded.stage,updated_at=datetime('now')").bind(stageRoute[1],b.stage).run();
     return json({updated:true,stage:b.stage});
    }
