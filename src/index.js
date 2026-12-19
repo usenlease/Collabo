@@ -726,18 +726,24 @@ export default {
     const unanimous=!!(revision&&revision.electorate===electorate&&voters.every(v=>votes.some(x=>x.voter===v&&x.decision==='agree')));
     if(request.method==='POST'){
       const input=await request.clone().json().catch(()=>({}));
-      if(['request-version','vote-version'].includes(input.action)){
+      if(['request-version','vote-version','cancel-version-request'].includes(input.action)){
         if(!saved?.locked_at||!currentVersion)return json({error:'A locked agreement is required'},409);
         if(input.action==='request-version'){
           const reason=clean(input.reason||'',500);if(!reason)return json({error:'Provide proposed changes'},400);
           if(revision)return json({error:'A request already exists for this version'},409);
           const rid=crypto.randomUUID();
-          await env.DB.batch([env.DB.prepare("INSERT INTO agreement_revision_requests(id,project_id,version,requester,reason,electorate) VALUES(?,?,?,?,?,?)").bind(rid,id,currentVersion,user,reason,electorate),env.DB.prepare("INSERT INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,'agree')").bind(rid,user),...voters.filter(v=>v!==user).map(v=>env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),v,'New agreement version request',reason,'#project/'+id))]);
+          await env.DB.batch([env.DB.prepare("INSERT INTO agreement_revision_requests(id,project_id,version,requester,reason,electorate) VALUES(?,?,?,?,?,?)").bind(rid,id,currentVersion,user,reason,electorate),env.DB.prepare("INSERT INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,'agree')").bind(rid,user),...voters.filter(v=>v!==user).map(v=>env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(),v,'Agreement Revision Request',reason,'#project/'+id))]);
           return json({requested:true});
+        }
+        if(input.action==='cancel-version-request'){
+          if(!revision||input.request_id!==revision.id||revision.requester!==user)return json({error:'Only the requester can cancel this request'},403);
+          const result=await env.DB.batch([env.DB.prepare("UPDATE agreement_revision_requests SET consumed=2 WHERE id=? AND consumed=0 AND requester=? AND NOT EXISTS (SELECT 1 FROM agreement_revision_votes WHERE request_id=? AND voter<>? AND decision='agree')").bind(revision.id,user,revision.id,user),...voters.filter(v=>v!==user).map(v=>env.DB.prepare("INSERT INTO user_notifications(id,recipient_clerk_id,title,message,link) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM agreement_revision_requests WHERE id=? AND consumed=2)").bind(crypto.randomUUID(),v,'Agreement Revision Request Cancelled',revision.reason,'#project/'+id,revision.id))]);
+          if(!result[0].meta.changes)return json({error:'Cancellation is no longer available because another participant agreed or the request closed'},409);
+          return json({cancelled:true});
         }
         if(!revision||input.request_id!==revision.id||revision.electorate!==electorate)return json({error:'Request or membership changed'},409);
         if(!['agree','decline'].includes(input.decision))return json({error:'Invalid decision'},400);
-        await env.DB.prepare("INSERT OR IGNORE INTO agreement_revision_votes(request_id,voter,decision) VALUES(?,?,?)").bind(revision.id,user,input.decision).run();
+        await env.DB.prepare("INSERT OR IGNORE INTO agreement_revision_votes(request_id,voter,decision) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM agreement_revision_requests WHERE id=? AND consumed=0)").bind(revision.id,user,input.decision,revision.id).run();
         return json({voted:true});
       }
     }
