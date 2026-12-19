@@ -484,9 +484,10 @@ export default {
     let signed=validAgreement&&people.every(x=>signatures.includes(x));
     if(request.method==='POST'){
      const b=await body(request);
-     if(b?.action==='sign'){
+     if(['sign','decline'].includes(b?.action)){
       if(!validAgreement||b.version!==version)return json({error:'Current locked agreement required'},409);
-      await env.DB.prepare('INSERT OR IGNORE INTO collabo_finance_attestations VALUES(?,?,?,?)').bind(id,signatureRevision,user,'agreement').run();
+      if(signatures.includes(user))return json({error:'This agreement has already been accepted'},409);
+      await env.DB.batch([env.DB.prepare('DELETE FROM collabo_finance_attestations WHERE project_id=? AND revision=? AND member_id=? AND kind=?').bind(id,signatureRevision,user,'decline'),env.DB.prepare('INSERT OR IGNORE INTO collabo_finance_attestations VALUES(?,?,?,?)').bind(id,signatureRevision,user,b.action==='sign'?'agreement':'decline')]);
      }else if(b?.action==='submit'){
       if(!owner||!signed)return json({error:'Initiator and all agreement confirmations required'},403);
       const amounts=[b.required,b.available,b.ledger].map(x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1e9?Math.round(x*100):null);
@@ -500,7 +501,8 @@ export default {
     }
     const reviews=record?await attest(record.revision,'review'):[];
     const verified=!!(signed&&record&&record.agreement_version===version&&Date.now()-record.submitted_at<=86400000&&members.every(x=>reviews.includes(x)));
-    return json({owner,version,valid_agreement:validAgreement,signed,has_signed:signatures.includes(user),signature_count:people.filter(x=>signatures.includes(x)).length,member_count:people.length,record,has_reviewed:reviews.includes(user),review_count:members.filter(x=>reviews.includes(x)).length,bank_verified:verified,capital_verified:verified&&record.available_cents>=record.required_cents,reconciled:verified&&record.available_cents===record.ledger_cents});
+    const declines=await attest(signatureRevision,'decline');
+    return json({owner,version,declined:declines.includes(user),decline_count:people.filter(x=>declines.includes(x)&&!signatures.includes(x)).length,valid_agreement:validAgreement,signed,has_signed:signatures.includes(user),signature_count:people.filter(x=>signatures.includes(x)).length,member_count:people.length,record,has_reviewed:reviews.includes(user),review_count:members.filter(x=>reviews.includes(x)).length,bank_verified:verified,capital_verified:verified&&record.available_cents>=record.required_cents,reconciled:verified&&record.available_cents===record.ledger_cents});
    }
    const stageRoute=/^\/api\/projects\/([a-f0-9-]{36})\/lifecycle$/.exec(url.pathname);
    if(stageRoute&&request.method==='PATCH'){
