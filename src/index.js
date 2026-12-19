@@ -476,7 +476,9 @@ export default {
     const agreement=agreementTable?await env.DB.prepare("SELECT v.version_number,v.snapshot_json FROM collabo_share_agreement_versions v JOIN collabo_share_agreement a ON a.project_id=v.project_id WHERE v.project_id=? AND a.locked_at IS NOT NULL ORDER BY v.version_number DESC LIMIT 1").bind(id).first():null;
     const version=agreement?.version_number||0,people=[p.owner_clerk_id,...members].sort();
     const snapshotPeople=agreement?JSON.parse(agreement.snapshot_json).participants.map(x=>x.id).sort():[];
-    const validAgreement=version>0&&members.length>0&&JSON.stringify(people)===JSON.stringify(snapshotPeople);
+    const lockedSnapshot=agreement?JSON.parse(agreement.snapshot_json):null;
+    const completeCommitments=!!(lockedSnapshot?.total_contribution>0&&lockedSnapshot.participants.every(p=>p.roles?.length&&p.roles.every(r=>Number(r.rate)>0&&Number(r.quantity)>0&&Number(r.amount)>0)));
+    const validAgreement=completeCommitments&&version>0&&members.length>0&&JSON.stringify(people)===JSON.stringify(snapshotPeople);
     let record=await env.DB.prepare('SELECT * FROM collabo_finance_readiness WHERE project_id=?').bind(id).first();
     const signatureRevision='agreement:'+version;
     const attest=async(rev,kind)=>(await env.DB.prepare('SELECT member_id FROM collabo_finance_attestations WHERE project_id=? AND revision=? AND kind=?').bind(id,rev,kind).all()).results.map(x=>x.member_id);
@@ -485,7 +487,7 @@ export default {
     if(request.method==='POST'){
      const b=await body(request);
      if(['sign','decline'].includes(b?.action)){
-      if(!validAgreement||b.version!==version)return json({error:'Current locked agreement required'},409);
+      if(!validAgreement||b.version!==version)return json({error:'Complete current locked agreement required. Ask the initiator to correct missing commitments in a new version.'},409);
       if(signatures.includes(user))return json({error:'This agreement has already been accepted'},409);
       await env.DB.batch([env.DB.prepare('DELETE FROM collabo_finance_attestations WHERE project_id=? AND revision=? AND member_id=? AND kind=?').bind(id,signatureRevision,user,'decline'),env.DB.prepare('INSERT OR IGNORE INTO collabo_finance_attestations VALUES(?,?,?,?)').bind(id,signatureRevision,user,b.action==='sign'?'agreement':'decline')]);
      }else if(b?.action==='submit'){
