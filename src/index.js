@@ -747,6 +747,9 @@ export default {
      if(!current?.final_shares_json)return json({error:'Save the contribution figures before locking final shares'},409);
      const projectDetails=await env.DB.prepare('SELECT title,location FROM projects WHERE id=?').bind(id).first();
      const terms=JSON.parse(current.contribution_terms_json||'{}'),finalShares=JSON.parse(current.final_shares_json||'{}');
+     const keys=['initiator:'+project.owner_clerk_id,...applications.map(a=>a.id)];
+     if(keys.some(k=>{const t=terms[k];return !t||!['hour','day','fixed'].includes(t.unit)||!Number.isFinite(t.rate)||!Number.isFinite(t.quantity)||t.rate<=0||t.quantity<=0||(t.unit==='fixed'&&t.quantity!==1)||t.rate*t.quantity>1e12}))return json({error:'Save a positive agreed rate and quantity for every role before locking. Review historical commitments in a new version.'},409);
+
      const participantIds=[project.owner_clerk_id,...new Set(applications.map(a=>a.applicant_clerk_id))];
      const participantNames=Object.create(null);
      if(env.CLERK_SECRET_KEY)await Promise.all(participantIds.map(async participantId=>{try{const response=await fetch('https://api.clerk.com/v1/users/'+encodeURIComponent(participantId),{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});if(response.ok){const profile=await response.json();participantNames[participantId]=[profile.first_name,profile.last_name].filter(Boolean).join(' ')||profile.username||'Participant'}}catch{}}));
@@ -765,10 +768,12 @@ export default {
      participantMap[project.owner_clerk_id].contribution+=initiatorAmount;
      participantMap[project.owner_clerk_id].roles.unshift({role:'Initiator',rate:Number(initiatorTerm.rate)||0,unit:initiatorTerm.unit,quantity:Number(initiatorTerm.quantity)||0,amount:initiatorAmount});
      const totalContribution=participants.reduce((sum,p)=>sum+p.contribution,0);
+     if(!Number.isFinite(totalContribution)||totalContribution<=0||participants.some(p=>!Number.isFinite(p.share)||p.share<0||Math.abs(p.share-p.contribution/totalContribution*100)>0.02)||Math.abs(participants.reduce((n,p)=>n+p.share,0)-100)>0.001)return json({error:'Saved shares do not match agreed contributions. Save the figures again before locking.'},409);
+
      groups.push({title:'Initiator',total:initiatorAmount,share:totalContribution>0?initiatorAmount/totalContribution*100:0});
      groups.forEach(g=>g.share=totalContribution>0?g.total/totalContribution*100:0);
      const versionNumber=currentVersion+1,lockedAt=new Date().toISOString(),changeNote=clean(actionData.change_note||current.change_note||'',500)||(versionNumber===1?'Initial agreement':'Updated agreement');
-     const snapshot={project_id:id,project_title:projectDetails?.title||'Cloud Collabo project',project_location:projectDetails?.location||'',initiator_name:participantMap[project.owner_clerk_id].name,version:versionNumber,locked_at:lockedAt,locked_by:user,change_note:changeNote,total_contribution:totalContribution,total_share:participants.reduce((sum,p)=>sum+p.share,0),participants,groups};
+     const snapshot={project_id:id,project_title:projectDetails?.title||'Cloud Collabo project',project_location:projectDetails?.location||'',initiator_name:participantMap[project.owner_clerk_id].name,version:versionNumber,locked_at:lockedAt,locked_by:user,change_note:changeNote,total_contribution:totalContribution,total_share:participants.reduce((sum,p)=>sum+p.share,0),participants,groups,...(versionNumber===1?{contribution_progress:{participants:participants.map(p=>({id:p.id,roles:p.roles.map(()=>({actual_quantity:0}))}))}}:{})};
      await env.DB.batch([
       env.DB.prepare('INSERT INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,versionNumber,JSON.stringify(snapshot),user),
       env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=CURRENT_TIMESTAMP,locked_by=? WHERE project_id=?").bind(user,id)
