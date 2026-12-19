@@ -238,7 +238,46 @@ async function collaboAgreementPDF(snapshot){
  const newPage=()=>{canvas=document.createElement('canvas');canvas.width=1240;canvas.height=1754;ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,1240,1754);ctx.fillStyle='#17683a';ctx.font='bold 34px Arial';ctx.fillText('Cloud Collabo',80,75);ctx.fillStyle='#20352b';ctx.font='22px Arial';ctx.fillText('Locked agreement V'+snapshot.version+'  |  Page '+(pages.length+1),80,112);y=165;pages.push(canvas)};
  newPage();
  const write=(value,bold=false)=>{const words=String(value||'').trim().split(/\s+/);let line='';const font=(bold?'bold 30':'25')+'px Arial';ctx.font=font;const emit=t=>{if(y>1650)newPage();ctx.font=font;ctx.fillStyle=bold?'#17683a':'#20352b';ctx.fillText(t,80,y);y+=38};for(const word of words){for(const part of word.match(/.{1,65}/gu)||[]){const next=line?line+' '+part:part;if(ctx.measureText(next).width>1080&&line){emit(line);line=part}else line=next}}if(line)emit(line);y+=12};
- for(const el of doc.body.children){if(el.tagName==='HEADER')continue;if(el.tagName==='TABLE'){const headers=[...el.querySelectorAll('thead th')].map(x=>x.textContent);let participant='';for(const row of el.querySelectorAll('tbody tr')){const cells=[...row.cells];if(headers.length===7){if(cells.length===7)participant=cells.shift().textContent;write(participant,true);write(cells.map((c,i)=>headers[i+1]+': '+c.textContent).join(' | '))}else write(cells.map((c,i)=>headers[i]+': '+c.textContent).join(' | '))}}else if(el.classList.contains('signgrid')){for(const child of el.children)write(child.innerText||child.textContent)}else write(el.textContent,/^H[12]$/.test(el.tagName))}
+
+ const ensure=h=>{if(y+h>1650)newPage()};
+ const bar=(label,value,color)=>{ensure(105);write(label,true);ctx.fillStyle='#e5e7eb';ctx.fillRect(80,y,1080,18);if(Number.isFinite(value)){ctx.fillStyle=color;ctx.fillRect(80,y,1080*Math.max(0,Math.min(100,value))/100,18)}y+=38};
+ const usd=n=>'USD '+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const people=snapshot.participants||[],progress=snapshot.contribution_progress;
+ const knownRole=r=>Number(r.rate)>0&&Number(r.quantity)>0&&Number(r.amount)>0;
+ const actualFor=(p,i)=>{const v=progress?.participants?.find(x=>x.id===p.id)?.roles?.[i]?.actual_quantity;return typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null};
+ const allKnown=people.length>0&&people.every(p=>(p.roles||[]).length>0&&p.roles.every((r,i)=>knownRole(r)&&actualFor(p,i)!==null));
+ const actualTotal=allKnown?people.reduce((sum,p)=>sum+p.roles.reduce((n,r,i)=>n+actualFor(p,i)*r.rate,0),0):null;
+ const agreedTotal=people.every(p=>(p.roles||[]).length>0&&p.roles.every(knownRole))?people.reduce((sum,p)=>sum+p.roles.reduce((n,r)=>n+Number(r.amount),0),0):null;
+ for(const el of doc.body.children){
+  if(el.tagName==='HEADER')continue;
+  if(el.tagName==='H2'&&/^1\./.test(el.textContent)){
+   write('1. Participant commitments and contribution progress',true);
+   write('Locked shares are contractual allocations. Projected shares are informational and do not amend the agreement. Missing historical figures are not zero.');
+   for(const p of people){
+    const roles=p.roles||[],initiator=roles.some(r=>r.role==='Initiator'),color=initiator?'#b91c1c':'#15803d';
+    ensure(220);ctx.fillStyle=color;ctx.fillRect(80,y,1080,5);y+=38;write(p.name,true);write((initiator?'Initiator':'Collaborator')+' | '+roles.length+' role(s)');
+    let agreed=0,actual=0,known=true,tracked=true;
+    for(let i=0;i<roles.length;i++){const r=roles[i],q=actualFor(p,i);ensure(240);write(r.role,true);
+     if(!knownRole(r)){known=false;tracked=false;write('Agreed rate or quantity: Unavailable (historical record)');bar('Contribution progress: Unavailable',null,color);continue}
+     agreed+=Number(r.amount);write('Agreed rate: '+usd(r.rate)+' / '+r.unit);
+     write('Agreed quantity: '+r.quantity+' '+r.unit+' | Agreed value: '+usd(r.amount));
+     if(q===null){tracked=false;write('Actual quantity and value: Not recorded in this version');bar('Contribution progress: Unavailable',null,color)}
+     else{actual+=q*r.rate;write('Actual / agreed: '+q+' / '+r.quantity+' '+r.unit);write(usd(q*r.rate)+' / '+usd(r.amount));bar('Completed: '+(q/r.quantity*100).toFixed(1)+'%',q/r.quantity*100,color)}
+    }
+    ensure(260);write('Participant agreed total: '+(known?usd(agreed):'Unavailable'),true);write('Participant actual total: '+(tracked&&known?usd(actual):'Unavailable'));
+    bar('Locked profit share: '+Number(p.share||0).toFixed(2)+'%',Number(p.share||0),'#94a3b8');
+    const projected=allKnown&&actualTotal>0?actual/actualTotal*100:null;bar('Projected final share: '+(projected===null?'Not calculable':projected.toFixed(2)+'%'),projected,color);y+=25;
+   }
+   write('Overall Collabo progress',true);write('Agreed total: '+(agreedTotal===null?'Unavailable':usd(agreedTotal)));write('Verified actual total: '+(actualTotal===null?'Unavailable':usd(actualTotal)));bar('Overall completion: '+(actualTotal!==null&&agreedTotal>0?(actualTotal/agreedTotal*100).toFixed(1)+'%':'Unavailable'),actualTotal!==null&&agreedTotal>0?actualTotal/agreedTotal*100:null,'#15803d');
+   continue;
+  }
+  if(el.tagName==='H2'&&/^2\./.test(el.textContent))continue;
+  if(el.tagName==='P'&&el.textContent.startsWith('Each role percentage'))continue;
+  if(el.tagName==='TABLE'){const headers=[...el.querySelectorAll('thead th')].map(x=>x.textContent);if(headers.length===4||headers.length===7)continue;for(const row of el.querySelectorAll('tbody tr')){const cells=[...row.cells];write(cells.map((c,i)=>headers[i]+': '+(agreedTotal===null&&headers[i]==='Contribution'?'Unavailable':c.textContent)).join(' | '))}}
+  else if(el.tagName==='P'&&el.textContent.startsWith('Total contribution:'))write('Locked total contribution: '+(agreedTotal===null?'Unavailable':usd(agreedTotal))+' | Locked total share: '+Number(snapshot.total_share||0).toFixed(2)+'%');
+  else if(el.classList.contains('signgrid')){for(const child of el.children)write(child.innerText||child.textContent)}
+  else write(el.textContent,/^H[12]$/.test(el.tagName));
+ }
  const encoder=new TextEncoder(),chunks=[],offsets=[0];let length=0;const add=x=>{const b=typeof x==='string'?encoder.encode(x):x;chunks.push(b);length+=b.length};const obj=(id,content)=>{offsets[id]=length;add(id+' 0 obj\n'+content+'\nendobj\n')};add('%PDF-1.4\n');obj(1,'<< /Type /Catalog /Pages 2 0 R >>');obj(2,'<< /Type /Pages /Count '+pages.length+' /Kids ['+pages.map((_,i)=>(3+i*3)+' 0 R').join(' ')+'] >>');
  for(let i=0;i<pages.length;i++){const p=3+i*3,img=p+1,stream=p+2;const bytes=new Uint8Array(await (await new Promise(resolve=>pages[i].toBlob(resolve,'image/jpeg',.92))).arrayBuffer());obj(p,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 '+img+' 0 R >> >> /Contents '+stream+' 0 R >>');offsets[img]=length;add(img+' 0 obj\n<< /Type /XObject /Subtype /Image /Width 1240 /Height 1754 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+bytes.length+' >>\nstream\n');add(bytes);add('\nendstream\nendobj\n');const commands='q 595 0 0 842 0 0 cm /Im0 Do Q';obj(stream,'<< /Length '+commands.length+' >>\nstream\n'+commands+'\nendstream')}
  const xref=length;add('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');for(let i=1;i<offsets.length;i++)add(String(offsets[i]).padStart(10,'0')+' 00000 n \n');add('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF');return {pages,blob:new Blob(chunks,{type:'application/pdf'})};
