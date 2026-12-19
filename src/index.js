@@ -716,6 +716,24 @@ export default {
     const versionRows=(await env.DB.prepare('SELECT version_number,snapshot_json,locked_at,locked_by FROM collabo_share_agreement_versions WHERE project_id=? ORDER BY version_number DESC').bind(id).all()).results||[];
     const versions=versionRows.map(v=>{let snapshot={};try{snapshot=JSON.parse(v.snapshot_json)}catch{}return {version_number:v.version_number,locked_at:v.locked_at,locked_by:v.locked_by,change_note:snapshot.change_note||'',snapshot}});
     let currentVersion=versionRows.length?Math.max(...versionRows.map(v=>Number(v.version_number)||0)):0;
+    const electorate=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])].sort();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS agreement_version_requests (id TEXT PRIMARY KEY,project_id TEXT NOT NULL,version_number INTEGER NOT NULL,requester TEXT NOT NULL,reason TEXT NOT NULL,members_json TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(project_id,version_number))").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS agreement_version_votes (request_id TEXT NOT NULL,member_id TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(request_id,member_id))").run();
+    const getRequest=async()=>{const row=await env.DB.prepare("SELECT * FROM agreement_version_requests WHERE project_id=? AND version_number=?").bind(id,currentVersion).first();if(!row)return null;const votes=(await env.DB.prepare("SELECT member_id,decision FROM agreement_version_votes WHERE request_id=?").bind(row.id).all()).results;const members=JSON.parse(row.members_json);return {...row,members,votes,stale:JSON.stringify(members)!==JSON.stringify(electorate),approved:members.every(m=>votes.some(v=>v.member_id===m&&v.decision==='approve'))}};
+    if(request.method==='POST'){
+      const input=await request.clone().json().catch(()=>null);
+      if(['request-version','vote-version'].includes(input?.action)){
+        if(!saved?.locked_at||!currentVersion)return json({error:'A locked agreement is required'},409);
+        if(input.action==='request-version'){
+          const reason=clean(input.reason||'',500);if(!reason)return json({error:'Provide a reason'},400);
+          const existing=await getRequest();if(existing)return json({error:'A request already exists for this version'},409);
+          const rid=crypto.randomUUID();await env.DB.batch([env.DB.prepare("INSERT INTO agreement_version_requests(id,project_id,version_number,requester,reason,members_json) VALUES(?,?,?,?,?,?)").bind(rid,id,currentVersion,user,reason,JSON.stringify(electorate)),env.DB.prepare("INSERT INTO agreement_version_votes(request_id,member_id,decision) VALUES(?,?,'approve')").bind(rid,user)]);
+          return json({requested:true});
+        }
+        const vr=await getRequest();if(!vr||vr.stale||vr.id!==input.request_id||!['approve','decline'].includes(input.decision))return json({error:'Request unavailable or membership changed'},409);
+        await env.DB.prepare("INSERT INTO agreement_version_votes(request_id,member_id,decision) VALUES(?,?,?) ON CONFLICT(request_id,member_id) DO UPDATE SET decision=excluded.decision").bind(vr.id,user,input.decision).run();return json({saved:true});
+      }
+    }
     if(request.method==='GET'){
  const participant_names=Object.create(null);
  const ids=[...new Set([project.owner_clerk_id,...applications.map(a=>a.applicant_clerk_id)])];
@@ -730,7 +748,7 @@ export default {
   await env.DB.prepare('INSERT OR IGNORE INTO collabo_share_agreement_versions(id,project_id,version_number,snapshot_json,locked_by) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),id,1,JSON.stringify(snapshot),saved.locked_by||project.owner_clerk_id).run();
   const item={version_number:1,locked_at:saved.locked_at,locked_by:saved.locked_by,change_note:snapshot.change_note,snapshot};versions.push(item);currentVersion=1;
  }
- return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,change_note:saved?.change_note||'',versions,current_version:currentVersion+(saved?.locked_at?0:1)});
+ return json({needs,applications,participant_names,initiator_id:project.owner_clerk_id,ready,shares:saved?JSON.parse(saved.shares_json):null,final_shares:saved?.final_shares_json?JSON.parse(saved.final_shares_json):null,contribution_terms:saved?.contribution_terms_json?JSON.parse(saved.contribution_terms_json):{},has_saved:!!saved,locked_at:saved?.locked_at||null,updated_at:saved?.updated_at||null,is_owner:owner,change_note:saved?.change_note||'',versions,version_request:await getRequest(),viewer_id:user,current_version:currentVersion+(saved?.locked_at?0:1)});
  }
     if(!owner)return json({error:'Only initiator can propose shares'},403);
     if(!ready&&request.method!=='POST')return json({error:'Agreement becomes editable when every required role is filled'},409);
@@ -739,7 +757,8 @@ export default {
      const current=await env.DB.prepare('SELECT shares_json,final_shares_json,contribution_terms_json,locked_at,change_note FROM collabo_share_agreement WHERE project_id=?').bind(id).first();
      if(action==='new-version'){
       if(!current?.locked_at)return json({error:'Lock the current agreement before starting a new version'},409);
-      const reason=clean(actionData.change_note||'',500);if(!reason)return json({error:'Provide a reason for this new agreement version'},400);
+      const vr=await getRequest();if(!vr||vr.stale||!vr.approved)return json({error:'All current participants must approve a version request first'},409);
+      const reason=vr.reason;
       await env.DB.prepare("UPDATE collabo_share_agreement SET locked_at=NULL,locked_by=NULL,change_note=?,updated_at=CURRENT_TIMESTAMP WHERE project_id=?").bind(reason,id).run();
       return json({started:true,next_version:currentVersion+1,change_note:reason});
      }
