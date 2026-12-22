@@ -2,6 +2,7 @@ const names=['Easter','Charles','Sam','Jesse','Allan'];
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 async function setup(db){
  await db.batch([
+ db.prepare('CREATE TABLE IF NOT EXISTS meeting_video (meeting_id TEXT PRIMARY KEY, room_id TEXT NOT NULL)'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_invites (meeting_id TEXT NOT NULL, name TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(meeting_id,name))'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_accounts (name TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE)'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_members (name TEXT PRIMARY KEY, salt TEXT, pin_hash TEXT)'),
@@ -74,6 +75,17 @@ export async function attendance(request,env,admin=false,user=null){
  if(!await db.prepare('SELECT name FROM meeting_invites WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first())return reply({error:'Meeting not available to this account'},403);
  if(request.method==='GET')return reply({title:m.title,start:m.start_ms,end:m.end_ms,name:account.name});
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
+ if(p.action==='video'){
+ if(now<m.start_ms-900000||now>=m.end_ms)return reply({error:'Meeting is not open'},409);
+ if(!env.RTK_ACCOUNT_ID||!env.RTK_APP_ID||!env.RTK_API_TOKEN||!env.RTK_MEMBER_PRESET)return reply({error:'Video service needs administrator configuration'},503);
+ const base='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(env.RTK_ACCOUNT_ID)+'/realtime/kit/'+encodeURIComponent(env.RTK_APP_ID);
+ const api=async(path,body)=>{const res=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+env.RTK_API_TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await res.json();if(!res.ok||!d.data)throw Error('RealtimeKit request failed');return d.data};
+ let room=await db.prepare('SELECT room_id FROM meeting_video WHERE meeting_id=?').bind(id).first();
+ if(!room){const created=await api('/meetings',{title:m.title});await db.prepare('INSERT OR IGNORE INTO meeting_video VALUES(?,?)').bind(id,created.id).run();room=await db.prepare('SELECT room_id FROM meeting_video WHERE meeting_id=?').bind(id).first();}
+ const participant=await api('/meetings/'+encodeURIComponent(room.room_id)+'/participants',{name:account.name,preset_name:env.RTK_MEMBER_PRESET,custom_participant_id:user,expires_on:Math.floor(m.end_ms/1000)});
+ if(!participant.token)throw Error('Missing participant token');
+ return reply({token:participant.token,end:m.end_ms,title:m.title});
+ }
  if(!['in','out'].includes(p.action))return reply({error:'Invalid member, PIN or action'},400);
 
  if(p.action==='in'){
