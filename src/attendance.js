@@ -2,6 +2,7 @@ const names=['Easter','Charles','Sam','Jesse','Allan'];
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 async function setup(db){
  await db.batch([
+ db.prepare('CREATE TABLE IF NOT EXISTS meeting_presence (meeting_id TEXT NOT NULL,name TEXT NOT NULL,user_id TEXT NOT NULL,last_ms INTEGER NOT NULL,active INTEGER NOT NULL,total_ms INTEGER NOT NULL,PRIMARY KEY(meeting_id,name))'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_video (meeting_id TEXT PRIMARY KEY, room_id TEXT NOT NULL)'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_invites (meeting_id TEXT NOT NULL, name TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(meeting_id,name))'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_accounts (name TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE)'),
@@ -20,7 +21,7 @@ export async function attendance(request,env,admin=false,user=null){
  if(admin){
  if(request.method==='GET'){
  const [m,a,n]=await Promise.all([db.prepare('SELECT * FROM meetings ORDER BY start_ms DESC').all(),db.prepare('SELECT * FROM meeting_attendance').all(),db.prepare('SELECT m.name,m.pin_hash IS NOT NULL AS configured,a.user_id FROM meeting_members m LEFT JOIN meeting_accounts a ON a.name=m.name').all()]);
- const invites=await db.prepare('SELECT meeting_id,name FROM meeting_invites').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results});
+ const invites=await db.prepare('SELECT meeting_id,name FROM meeting_invites').all();const presence=await db.prepare('SELECT meeting_id,name,total_ms,last_ms,active FROM meeting_presence').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results,presence:presence.results});
  }
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(p.action==='link'||p.action==='add'){
@@ -75,6 +76,17 @@ export async function attendance(request,env,admin=false,user=null){
  if(!await db.prepare('SELECT name FROM meeting_invites WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first())return reply({error:'Meeting not available to this account'},403);
  if(request.method==='GET')return reply({title:m.title,start:m.start_ms,end:m.end_ms,name:account.name});
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
+ if(['connected','heartbeat','disconnected'].includes(p.action)){
+ const t=Math.min(now,m.end_ms),active=p.action!=='disconnected'&&now<m.end_ms?1:0;
+ if(now<m.start_ms-900000)return reply({error:'Meeting is not open'},409);
+ if(p.action==='connected'&&now>=m.end_ms)return reply({error:'Meeting ended'},409);
+ const prev=await db.prepare('SELECT * FROM meeting_presence WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first();
+ if(!prev&&p.action!=='connected')return reply({error:'Join meeting first'},409);
+ const row=await db.prepare('INSERT INTO meeting_presence VALUES(?,?,?,?,?,0) ON CONFLICT(meeting_id,name) DO UPDATE SET total_ms=meeting_presence.total_ms+CASE WHEN meeting_presence.active=1 AND excluded.last_ms-meeting_presence.last_ms<=30000 THEN MAX(0,excluded.last_ms-MAX(meeting_presence.last_ms,?)) ELSE 0 END,last_ms=MAX(meeting_presence.last_ms,excluded.last_ms),active=excluded.active WHERE meeting_presence.user_id=excluded.user_id RETURNING total_ms,active').bind(id,account.name,user,t,active,m.start_ms).first();
+ if(!row)return reply({error:'Attendance account mismatch'},403);
+ await db.prepare('INSERT INTO meeting_attendance(meeting_id,name,in_ms,out_ms) VALUES(?,?,?,?) ON CONFLICT(meeting_id,name) DO UPDATE SET out_ms=excluded.out_ms').bind(id,account.name,t,active?null:t).run();
+ return reply({seconds:Math.floor(row.total_ms/1000),score:Math.min(100,100*row.total_ms/(m.end_ms-m.start_ms)),active:!!row.active});
+ }
  if(p.action==='video'){
  if(now<m.start_ms-900000||now>=m.end_ms)return reply({error:'Meeting is not open'},409);
  if(!env.RTK_ACCOUNT_ID||!env.RTK_APP_ID||!env.RTK_API_TOKEN||!env.RTK_MEMBER_PRESET)return reply({error:'Video service needs administrator configuration'},503);
@@ -86,6 +98,7 @@ export async function attendance(request,env,admin=false,user=null){
  if(!participant.token)throw Error('Missing participant token');
  return reply({token:participant.token,end:m.end_ms,title:m.title});
  }
+ if(['in','out'].includes(p.action))return reply({error:'Attendance is recorded through the video meeting'},409);
  if(!['in','out'].includes(p.action))return reply({error:'Invalid member, PIN or action'},400);
 
  if(p.action==='in'){
