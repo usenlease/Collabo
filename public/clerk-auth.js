@@ -52,7 +52,38 @@
       refresh();
     } catch (error) { failure('signing out', error); }
   };
+  let meetingCheck=0;
+  async function refreshMeetingLink(){
+    const seq=++meetingCheck;
+    let link=document.getElementById('my-meetings-nav');
+    if(link)link.hidden=true;
+    if(!button||!clerk?.session||!clerk?.user)return;
+    try{
+      const token=await clerk.session.getToken();
+      if(!token)return;
+      const headers={Authorization:'Bearer '+token};
+      const member=await fetch('/api/attendance/me',{headers,cache:'no-store'});
+      let destination='/attendance.html';
+      if(!member.ok){
+        const admin=await fetch('/api/admin/attendance',{headers,cache:'no-store'});
+        if(!admin.ok)return;
+        destination='/admin/';
+      }
+      if(seq!==meetingCheck||!clerk?.user)return;
+      if(!link){
+        link=document.createElement('button');
+        link.id='my-meetings-nav';
+        link.type='button';
+        link.textContent='My Meetings';
+        link.style.cssText='background:#16803c;color:white;border:1px solid #16803c;border-radius:8px;padding:10px 14px;font-weight:600;white-space:nowrap';
+        button.insertAdjacentElement('beforebegin',link);
+      }
+      link.onclick=()=>location.assign(destination);
+      link.hidden=false;
+    }catch(e){console.warn('Meeting access check unavailable',e);}
+  }
   function refresh() {
+    refreshMeetingLink();
     // The standalone /admin/ page has no homepage #sign button.
     // Still notify its dashboard whenever Clerk becomes ready or the session changes.
     window.dispatchEvent(new Event('cloudcollabo-auth-changed'));
