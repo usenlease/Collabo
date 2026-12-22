@@ -97,7 +97,7 @@ export async function attendance(request,env,admin=false,user=null){
  if(p.action==='excuse'){
  const reason=typeof p.reason==='string'?p.reason.trim():'';
  if(!reason||reason.length>1000||now>=m.end_ms)return reply({error:'Enter a reason for an upcoming or ongoing meeting'},400);
- const result=await db.prepare("INSERT INTO meeting_excuses VALUES(?,?,?,?,'pending',?) ON CONFLICT(meeting_id,user_id) DO UPDATE SET reason=excluded.reason,created_ms=excluded.created_ms WHERE meeting_excuses.status='pending'").bind(id,user,account.name,reason,now).run();return result.meta.changes?reply({saved:true}):reply({error:'Excuse already reviewed'},409);
+ const result=await db.prepare("INSERT INTO meeting_excuses VALUES(?,?,?,?,'pending',?) ON CONFLICT(meeting_id,user_id) DO NOTHING").bind(id,user,account.name,reason,now).run();return result.meta.changes?reply({saved:true}):reply({error:'An excuse has already been submitted for this meeting'},409);
  }
  if(['connected','heartbeat','disconnected'].includes(p.action)){
  const t=Math.min(now,m.end_ms),active=p.action!=='disconnected'&&now<m.end_ms?1:0;
