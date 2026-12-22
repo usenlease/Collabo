@@ -2,6 +2,8 @@ const names=['Easter','Charles','Sam','Jesse','Allan'];
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 async function setup(db){
  await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS meeting_excuses (meeting_id TEXT NOT NULL,user_id TEXT NOT NULL,name TEXT NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_ms INTEGER NOT NULL,PRIMARY KEY(meeting_id,user_id))"),
+ db.prepare("CREATE TABLE IF NOT EXISTS meeting_progress (meeting_id TEXT PRIMARY KEY,revisions INTEGER NOT NULL DEFAULT 0,bugs INTEGER NOT NULL DEFAULT 0,messages INTEGER NOT NULL DEFAULT 0,notes TEXT NOT NULL DEFAULT '')"),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_presence (meeting_id TEXT NOT NULL,name TEXT NOT NULL,user_id TEXT NOT NULL,last_ms INTEGER NOT NULL,active INTEGER NOT NULL,total_ms INTEGER NOT NULL,PRIMARY KEY(meeting_id,name))'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_video (meeting_id TEXT PRIMARY KEY, room_id TEXT NOT NULL)'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_invites (meeting_id TEXT NOT NULL, name TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(meeting_id,name))'),
@@ -21,7 +23,7 @@ export async function attendance(request,env,admin=false,user=null){
  if(admin){
  if(request.method==='GET'){
  const [m,a,n]=await Promise.all([db.prepare('SELECT * FROM meetings ORDER BY start_ms DESC').all(),db.prepare('SELECT * FROM meeting_attendance').all(),db.prepare('SELECT m.name,m.pin_hash IS NOT NULL AS configured,a.user_id FROM meeting_members m LEFT JOIN meeting_accounts a ON a.name=m.name').all()]);
- const invites=await db.prepare('SELECT meeting_id,name FROM meeting_invites').all();const presence=await db.prepare('SELECT meeting_id,name,total_ms,last_ms,active FROM meeting_presence').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results,presence:presence.results});
+ const invites=await db.prepare('SELECT meeting_id,name FROM meeting_invites').all();const presence=await db.prepare('SELECT meeting_id,name,total_ms,last_ms,active FROM meeting_presence').all();const excuses=await db.prepare('SELECT * FROM meeting_excuses').all();const progress=await db.prepare('SELECT * FROM meeting_progress').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results,presence:presence.results,excuses:excuses.results,progress:progress.results});
  }
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(p.action==='link'||p.action==='add'){
@@ -51,6 +53,15 @@ export async function attendance(request,env,admin=false,user=null){
  await db.prepare('UPDATE meeting_members SET salt=?,pin_hash=? WHERE name=?').bind(salt,await hash(pin,salt),p.name).run();
  return reply({pin});
  }
+ if(p.action==='excuseDecision'){
+ if(!['approved','declined'].includes(p.status))return reply({error:'Invalid decision'},400);
+ const result=await db.prepare("UPDATE meeting_excuses SET status=? WHERE meeting_id=? AND user_id=? AND status='pending'").bind(p.status,p.id,p.user_id).run();return result.meta.changes?reply({saved:true}):reply({error:'Pending request not found'},404);
+ }
+ if(p.action==='progress'){
+ const counts=[p.revisions,p.bugs,p.messages];if(counts.some(v=>!Number.isSafeInteger(v)||v<0||v>1000000))return reply({error:'Invalid counts'},400);
+ if(!await db.prepare('SELECT id FROM meetings WHERE id=?').bind(p.id).first())return reply({error:'Meeting not found'},404);
+ await db.prepare('INSERT INTO meeting_progress VALUES(?,?,?,?,?) ON CONFLICT(meeting_id) DO UPDATE SET revisions=excluded.revisions,bugs=excluded.bugs,messages=excluded.messages,notes=excluded.notes').bind(p.id,...counts,String(p.notes||'').slice(0,2000)).run();return reply({saved:true});
+ }
  if(p.action==='rename'){
  const title=typeof p.title==='string'?p.title.trim():'';
  if(!title||title.length>150||typeof p.id!=='string')return reply({error:'Enter a meeting title of 1–150 characters'},400);
@@ -73,7 +84,7 @@ export async function attendance(request,env,admin=false,user=null){
  const account=await db.prepare('SELECT name FROM meeting_accounts WHERE user_id=?').bind(user).first();
  if(!account)return reply({error:'Access denied'},403);
  if(u.pathname==='/api/attendance/me'){
- if(request.method==='GET'){const m=await db.prepare('SELECT m.id,m.title,m.start_ms,m.end_ms FROM meetings m JOIN meeting_invites i ON i.meeting_id=m.id WHERE i.name=? AND i.user_id=? ORDER BY m.start_ms DESC').bind(account.name,user).all();const a=await db.prepare('SELECT a.* FROM meeting_attendance a JOIN meeting_invites i ON i.meeting_id=a.meeting_id AND i.name=a.name WHERE a.name=? AND i.user_id=?').bind(account.name,user).all();const presence=await db.prepare('SELECT meeting_id,total_ms,last_ms,active FROM meeting_presence WHERE name=? AND user_id=?').bind(account.name,user).all();return reply({name:account.name,meetings:m.results,attendance:a.results,presence:presence.results});}
+ if(request.method==='GET'){const m=await db.prepare('SELECT m.id,m.title,m.start_ms,m.end_ms FROM meetings m JOIN meeting_invites i ON i.meeting_id=m.id WHERE i.name=? AND i.user_id=? ORDER BY m.start_ms DESC').bind(account.name,user).all();const a=await db.prepare('SELECT a.* FROM meeting_attendance a JOIN meeting_invites i ON i.meeting_id=a.meeting_id AND i.name=a.name WHERE a.name=? AND i.user_id=?').bind(account.name,user).all();const presence=await db.prepare('SELECT meeting_id,total_ms,last_ms,active FROM meeting_presence WHERE name=? AND user_id=?').bind(account.name,user).all();const excuses=await db.prepare('SELECT meeting_id,reason,status FROM meeting_excuses WHERE user_id=?').bind(user).all();const progress=await db.prepare('SELECT p.* FROM meeting_progress p JOIN meeting_invites i ON i.meeting_id=p.meeting_id WHERE i.user_id=?').bind(user).all();const comparison=await db.prepare('SELECT i.user_id,COUNT(*) AS invited,AVG(MIN(100.0,100.0*COALESCE(p.total_ms,0)/(m.end_ms-m.start_ms))) AS pct FROM meeting_invites i JOIN meetings m ON m.id=i.meeting_id LEFT JOIN meeting_presence p ON p.meeting_id=i.meeting_id AND p.user_id=i.user_id WHERE m.end_ms<=? GROUP BY i.user_id').bind(now).all();const peers=comparison.results.filter(x=>x.user_id!==user);return reply({name:account.name,meetings:m.results,attendance:a.results,presence:presence.results,excuses:excuses.results,progress:progress.results,comparison:{count:peers.length,average:peers.length>=2?peers.reduce((a,b)=>a+b.pct,0)/peers.length:null}});}
  if(request.method==='POST'&&p.action==='pin'){const salt=crypto.randomUUID();let pin;do{const v=crypto.getRandomValues(new Uint32Array(1))[0];if(v<4294000000)pin=String(v%1000000).padStart(6,'0')}while(!pin);await db.prepare('UPDATE meeting_members SET salt=?,pin_hash=? WHERE name=?').bind(salt,await hash(pin,salt),account.name).run();return reply({pin});}
  return reply({error:'Invalid action'},400);
  }
@@ -83,6 +94,11 @@ export async function attendance(request,env,admin=false,user=null){
  if(!await db.prepare('SELECT name FROM meeting_invites WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first())return reply({error:'Meeting not available to this account'},403);
  if(request.method==='GET')return reply({title:m.title,start:m.start_ms,end:m.end_ms,name:account.name,serverNow:Date.now()});
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
+ if(p.action==='excuse'){
+ const reason=typeof p.reason==='string'?p.reason.trim():'';
+ if(!reason||reason.length>1000||now>=m.end_ms)return reply({error:'Enter a reason for an upcoming or ongoing meeting'},400);
+ const result=await db.prepare("INSERT INTO meeting_excuses VALUES(?,?,?,?,'pending',?) ON CONFLICT(meeting_id,user_id) DO UPDATE SET reason=excluded.reason,created_ms=excluded.created_ms WHERE meeting_excuses.status='pending'").bind(id,user,account.name,reason,now).run();return result.meta.changes?reply({saved:true}):reply({error:'Excuse already reviewed'},409);
+ }
  if(['connected','heartbeat','disconnected'].includes(p.action)){
  const t=Math.min(now,m.end_ms),active=p.action!=='disconnected'&&now<m.end_ms?1:0;
  if(now<m.start_ms)return reply({error:'Attendance starts at the scheduled meeting time'},409);
