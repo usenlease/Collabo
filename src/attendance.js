@@ -22,7 +22,19 @@ export async function attendance(request,env,admin=false,user=null){
  }
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(p.action==='link'&&names.includes(p.name)){
- const uid=String(p.user_id||'').trim();
+ let uid='';
+ const email=String(p.email||'').trim().toLowerCase();
+ if(email){
+ if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return reply({error:'Enter a valid email address'},400);
+ if(!env.CLERK_SECRET_KEY)return reply({error:'Account verification unavailable'},503);
+ const q=new URL('https://api.clerk.com/v1/users');q.searchParams.append('email_address',email);
+ const response=await fetch(q,{headers:{Authorization:'Bearer '+env.CLERK_SECRET_KEY}});
+ if(!response.ok)return reply({error:'Account verification unavailable'},503);
+ const users=await response.json();
+ const matches=users.filter(u=>u.email_addresses?.some(e=>e.email_address.toLowerCase()===email&&e.verification?.status==='verified'));
+ if(matches.length!==1)return reply({error:'Exactly one registered account with this verified email is required'},400);
+ uid=matches[0].id;
+ }
  if(uid&&!/^user_[A-Za-z0-9]+$/.test(uid))return reply({error:'Enter a valid Clerk user ID'},400);
  if(uid){const other=await db.prepare('SELECT name FROM meeting_accounts WHERE user_id=? AND name<>?').bind(uid,p.name).first();if(other)return reply({error:'Account already assigned'},409);}
  await db.batch([db.prepare('DELETE FROM meeting_accounts WHERE name=?').bind(p.name),...(uid?[db.prepare('INSERT INTO meeting_accounts VALUES(?,?)').bind(p.name,uid)]:[])]);
