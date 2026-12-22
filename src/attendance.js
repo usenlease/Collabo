@@ -91,10 +91,10 @@ export async function attendance(request,env,admin=false,user=null){
  if(now<m.start_ms||now>=m.end_ms)return reply({error:'Meeting is not open outside its scheduled time'},409);
  if(!env.RTK_ACCOUNT_ID||!env.RTK_APP_ID||!env.RTK_API_TOKEN||!env.RTK_MEMBER_PRESET)return reply({error:'Video service needs administrator configuration'},503);
  const base='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(env.RTK_ACCOUNT_ID)+'/realtime/kit/'+encodeURIComponent(env.RTK_APP_ID);
- const api=async(path,body)=>{const res=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+env.RTK_API_TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await res.json();if(!res.ok||!d.data)throw Error('RealtimeKit request failed');return d.data};
+ const api=async(path,body)=>{const res=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+env.RTK_API_TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await res.json();if(!res.ok||!d.data){console.error('RealtimeKit API failure',res.status,d.error?.code||d.errors?.[0]?.code||'unknown');throw Error('RealtimeKit request failed');}return d.data};
  let room=await db.prepare('SELECT room_id FROM meeting_video WHERE meeting_id=?').bind(id).first();
  if(!room){const created=await api('/meetings',{title:m.title});await db.prepare('INSERT OR IGNORE INTO meeting_video VALUES(?,?)').bind(id,created.id).run();room=await db.prepare('SELECT room_id FROM meeting_video WHERE meeting_id=?').bind(id).first();}
- const participant=await api('/meetings/'+encodeURIComponent(room.room_id)+'/participants',{name:account.name,preset_name:env.RTK_MEMBER_PRESET,custom_participant_id:user,expires_on:Math.floor(m.end_ms/1000)});
+ const participant=await api('/meetings/'+encodeURIComponent(room.room_id)+'/participants',{name:account.name,preset_name:env.RTK_MEMBER_PRESET,custom_participant_id:user,token:{expires_on:new Date(m.end_ms).toISOString()}});
  if(!participant.token)throw Error('Missing participant token');
  return reply({token:participant.token,end:m.end_ms,title:m.title});
  }
