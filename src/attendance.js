@@ -51,6 +51,13 @@ export async function attendance(request,env,admin=false,user=null){
  await db.prepare('UPDATE meeting_members SET salt=?,pin_hash=? WHERE name=?').bind(salt,await hash(pin,salt),p.name).run();
  return reply({pin});
  }
+ if(p.action==='rename'){
+ const title=typeof p.title==='string'?p.title.trim():'';
+ if(!title||title.length>150||typeof p.id!=='string')return reply({error:'Enter a meeting title of 1–150 characters'},400);
+ const result=await db.prepare('UPDATE meetings SET title=? WHERE id=?').bind(title,p.id).run();
+ if(!result.meta.changes)return reply({error:'Meeting not found'},404);
+ return reply({saved:true});
+ }
  if(p.action==='create'){
  const title=String(p.title||'').trim().slice(0,150),start=Number(p.start),end=Number(p.end);
  if(!title||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end<=now||end-start>86400000)return reply({error:'Enter a valid meeting title and schedule (maximum 24 hours).'},400);
