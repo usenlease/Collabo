@@ -78,8 +78,8 @@ export async function attendance(request,env,admin=false,user=null){
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(['connected','heartbeat','disconnected'].includes(p.action)){
  const t=Math.min(now,m.end_ms),active=p.action!=='disconnected'&&now<m.end_ms?1:0;
- if(now<m.start_ms-900000)return reply({error:'Meeting is not open'},409);
- if(p.action==='connected'&&now>=m.end_ms)return reply({error:'Meeting ended'},409);
+ if(now<m.start_ms)return reply({error:'Attendance starts at the scheduled meeting time'},409);
+ if(p.action!=='disconnected'&&now>=m.end_ms)return reply({error:'Meeting ended'},409);
  const prev=await db.prepare('SELECT * FROM meeting_presence WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first();
  if(!prev&&p.action!=='connected')return reply({error:'Join meeting first'},409);
  const row=await db.prepare('INSERT INTO meeting_presence VALUES(?,?,?,?,?,0) ON CONFLICT(meeting_id,name) DO UPDATE SET total_ms=meeting_presence.total_ms+CASE WHEN meeting_presence.active=1 AND excluded.last_ms-meeting_presence.last_ms<=30000 THEN MAX(0,excluded.last_ms-MAX(meeting_presence.last_ms,?)) ELSE 0 END,last_ms=MAX(meeting_presence.last_ms,excluded.last_ms),active=excluded.active WHERE meeting_presence.user_id=excluded.user_id RETURNING total_ms,active').bind(id,account.name,user,t,active,m.start_ms).first();
@@ -88,7 +88,7 @@ export async function attendance(request,env,admin=false,user=null){
  return reply({seconds:Math.floor(row.total_ms/1000),score:Math.min(100,100*row.total_ms/(m.end_ms-m.start_ms)),active:!!row.active});
  }
  if(p.action==='video'){
- if(now<m.start_ms-900000||now>=m.end_ms)return reply({error:'Meeting is not open'},409);
+ if(now<m.start_ms||now>=m.end_ms)return reply({error:'Meeting is not open outside its scheduled time'},409);
  if(!env.RTK_ACCOUNT_ID||!env.RTK_APP_ID||!env.RTK_API_TOKEN||!env.RTK_MEMBER_PRESET)return reply({error:'Video service needs administrator configuration'},503);
  const base='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(env.RTK_ACCOUNT_ID)+'/realtime/kit/'+encodeURIComponent(env.RTK_APP_ID);
  const api=async(path,body)=>{const res=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+env.RTK_API_TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await res.json();if(!res.ok||!d.data)throw Error('RealtimeKit request failed');return d.data};
