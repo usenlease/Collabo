@@ -67,7 +67,7 @@
       if(!member.ok){
         const admin=await fetch('/api/admin/attendance',{headers,cache:'no-store'});
         if(!admin.ok)return;
-        destination='/admin/';
+        destination='/attendance.html';
       }
       if(seq!==meetingCheck||!clerk?.user)return;
       if(!link){
