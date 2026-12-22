@@ -154,7 +154,7 @@ export default {
     return json({project,settings:settings||{currency:'USD',projected_revenue:0,projected_expenses:0,success_fee_percent:5},participants:participants.results,milestones:milestones.results});
    }catch(e){console.error('Public projection failure',e);return json({error:'Projection temporarily unavailable'},503)}
   }
-  if(/^\/api\/attendance\/[a-f0-9-]{36}$/.test(url.pathname))return attendance(request,env);
+  if(/^\/api\/attendance\/(?:me|[a-f0-9-]{36})$/.test(url.pathname))return attendance(request,env,false,await identity(request,env));
   const user=await identity(request,env);
   if(!user) return json({error:'Sign in required'},401);
   try {
