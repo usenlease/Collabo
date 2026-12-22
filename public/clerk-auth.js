@@ -81,7 +81,7 @@
       }
       const upcoming=meetings.filter(m=>Number(m.end_ms)>Date.now());
       link.replaceChildren(document.createTextNode('My Meetings'));
-      if(upcoming.length){const badge=document.createElement('span');badge.textContent=String(upcoming.length);badge.style.cssText='display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;margin-left:7px;border-radius:12px;background:#fff;color:#16653f;font-weight:800';link.append(badge);}
+      if(upcoming.length){const badge=document.createElement('span');badge.textContent=String(upcoming.length);badge.style.cssText='display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 5px;margin-left:7px;border-radius:12px;background:#fff;color:#dc2626;font-weight:800';link.append(badge);}
       link.setAttribute('aria-label','My Meetings, '+upcoming.length+' scheduled or ongoing');
       link.onclick=()=>location.assign(destination);
       link.hidden=false;
