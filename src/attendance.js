@@ -2,6 +2,7 @@ const names=['Easter','Charles','Sam','Jesse','Allan'];
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 async function setup(db){
  await db.batch([
+ db.prepare('CREATE TABLE IF NOT EXISTS meeting_invites (meeting_id TEXT NOT NULL, name TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(meeting_id,name))'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_accounts (name TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE)'),
  db.prepare('CREATE TABLE IF NOT EXISTS meeting_members (name TEXT PRIMARY KEY, salt TEXT, pin_hash TEXT)'),
  db.prepare('CREATE TABLE IF NOT EXISTS meetings (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, created_ms INTEGER NOT NULL)'),
@@ -18,12 +19,15 @@ export async function attendance(request,env,admin=false,user=null){
  if(admin){
  if(request.method==='GET'){
  const [m,a,n]=await Promise.all([db.prepare('SELECT * FROM meetings ORDER BY start_ms DESC').all(),db.prepare('SELECT * FROM meeting_attendance').all(),db.prepare('SELECT m.name,m.pin_hash IS NOT NULL AS configured,a.user_id FROM meeting_members m LEFT JOIN meeting_accounts a ON a.name=m.name').all()]);
- return reply({meetings:m.results,attendance:a.results,members:n.results});
+ const invites=await db.prepare('SELECT meeting_id,name FROM meeting_invites').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results});
  }
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
- if(p.action==='link'&&names.includes(p.name)){
+ if(p.action==='link'||p.action==='add'){
+ p.name=String(p.name||'').trim().slice(0,100);if(!p.name)return reply({error:'Name required'},400);
+ const existing=await db.prepare('SELECT name FROM meeting_members WHERE name=?').bind(p.name).first();if(p.action==='add'&&existing)return reply({error:'Name already exists; use link email'},409);if(p.action==='link'&&!existing)return reply({error:'Member not found'},404);
  let uid='';
  const email=String(p.email||'').trim().toLowerCase();
+ if(p.action==='add'&&!email)return reply({error:'Registered email required'},400);
  if(email){
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return reply({error:'Enter a valid email address'},400);
  if(!env.CLERK_SECRET_KEY)return reply({error:'Account verification unavailable'},503);
@@ -37,10 +41,10 @@ export async function attendance(request,env,admin=false,user=null){
  }
  if(uid&&!/^user_[A-Za-z0-9]+$/.test(uid))return reply({error:'Enter a valid Clerk user ID'},400);
  if(uid){const other=await db.prepare('SELECT name FROM meeting_accounts WHERE user_id=? AND name<>?').bind(uid,p.name).first();if(other)return reply({error:'Account already assigned'},409);}
- await db.batch([db.prepare('DELETE FROM meeting_accounts WHERE name=?').bind(p.name),...(uid?[db.prepare('INSERT INTO meeting_accounts VALUES(?,?)').bind(p.name,uid)]:[])]);
+ await db.batch([db.prepare('INSERT OR IGNORE INTO meeting_members(name) VALUES(?)').bind(p.name),db.prepare('DELETE FROM meeting_accounts WHERE name=?').bind(p.name),...(uid?[db.prepare('INSERT INTO meeting_accounts VALUES(?,?)').bind(p.name,uid)]:[])]);
  return reply({saved:true});
  }
- if(p.action==='pin'&&names.includes(p.name)){
+ if(p.action==='pin'&&(await db.prepare('SELECT name FROM meeting_members WHERE name=?').bind(p.name).first())){
  const salt=crypto.randomUUID();let pin;do{const v=crypto.getRandomValues(new Uint32Array(1))[0];if(v<4294000000)pin=String(v%1000000).padStart(6,'0')}while(!pin);
  await db.prepare('UPDATE meeting_members SET salt=?,pin_hash=? WHERE name=?').bind(salt,await hash(pin,salt),p.name).run();
  return reply({pin});
@@ -48,7 +52,11 @@ export async function attendance(request,env,admin=false,user=null){
  if(p.action==='create'){
  const title=String(p.title||'').trim().slice(0,150),start=Number(p.start),end=Number(p.end);
  if(!title||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end<=now||end-start>86400000)return reply({error:'Enter a valid meeting title and schedule (maximum 24 hours).'},400);
- const id=crypto.randomUUID();await db.prepare('INSERT INTO meetings VALUES(?,?,?,?,?)').bind(id,title,start,end,now).run();return reply({id});
+ const selected=Array.isArray(p.participants)?[...new Set(p.participants)]:[];
+ if(!selected.length||selected.length>100)return reply({error:'Select 1–100 linked participants'},400);
+ const linked=(await db.prepare('SELECT name,user_id FROM meeting_accounts').all()).results;
+ const invited=selected.map(n=>linked.find(a=>a.name===n));if(invited.some(a=>!a))return reply({error:'All participants must have linked accounts'},400);
+ const id=crypto.randomUUID();await db.batch([db.prepare('INSERT INTO meetings VALUES(?,?,?,?,?)').bind(id,title,start,end,now),...invited.map(a=>db.prepare('INSERT INTO meeting_invites VALUES(?,?,?)').bind(id,a.name,a.user_id))]);return reply({id});
  }
  return reply({error:'Invalid action'},400);
  }
@@ -56,13 +64,14 @@ export async function attendance(request,env,admin=false,user=null){
  const account=await db.prepare('SELECT name FROM meeting_accounts WHERE user_id=?').bind(user).first();
  if(!account)return reply({error:'Access denied'},403);
  if(u.pathname==='/api/attendance/me'){
- if(request.method==='GET'){const m=await db.prepare('SELECT id,title,start_ms,end_ms FROM meetings ORDER BY start_ms DESC').all();const a=await db.prepare('SELECT * FROM meeting_attendance WHERE name=?').bind(account.name).all();return reply({name:account.name,meetings:m.results,attendance:a.results});}
+ if(request.method==='GET'){const m=await db.prepare('SELECT m.id,m.title,m.start_ms,m.end_ms FROM meetings m JOIN meeting_invites i ON i.meeting_id=m.id WHERE i.name=? AND i.user_id=? ORDER BY m.start_ms DESC').bind(account.name,user).all();const a=await db.prepare('SELECT a.* FROM meeting_attendance a JOIN meeting_invites i ON i.meeting_id=a.meeting_id AND i.name=a.name WHERE a.name=? AND i.user_id=?').bind(account.name,user).all();return reply({name:account.name,meetings:m.results,attendance:a.results});}
  if(request.method==='POST'&&p.action==='pin'){const salt=crypto.randomUUID();let pin;do{const v=crypto.getRandomValues(new Uint32Array(1))[0];if(v<4294000000)pin=String(v%1000000).padStart(6,'0')}while(!pin);await db.prepare('UPDATE meeting_members SET salt=?,pin_hash=? WHERE name=?').bind(salt,await hash(pin,salt),account.name).run();return reply({pin});}
  return reply({error:'Invalid action'},400);
  }
  p.name=account.name;
  const id=u.pathname.split('/').pop();if(!/^[a-f0-9-]{36}$/.test(id))return reply({error:'Invalid meeting link'},404);
  const m=await db.prepare('SELECT * FROM meetings WHERE id=?').bind(id).first();if(!m)return reply({error:'Meeting not found'},404);
+ if(!await db.prepare('SELECT name FROM meeting_invites WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first())return reply({error:'Meeting not available to this account'},403);
  if(request.method==='GET')return reply({title:m.title,start:m.start_ms,end:m.end_ms,name:account.name});
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(!['in','out'].includes(p.action))return reply({error:'Invalid member, PIN or action'},400);
