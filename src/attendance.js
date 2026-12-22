@@ -74,7 +74,7 @@ export async function attendance(request,env,admin=false,user=null){
  const id=u.pathname.split('/').pop();if(!/^[a-f0-9-]{36}$/.test(id))return reply({error:'Invalid meeting link'},404);
  const m=await db.prepare('SELECT * FROM meetings WHERE id=?').bind(id).first();if(!m)return reply({error:'Meeting not found'},404);
  if(!await db.prepare('SELECT name FROM meeting_invites WHERE meeting_id=? AND name=? AND user_id=?').bind(id,account.name,user).first())return reply({error:'Meeting not available to this account'},403);
- if(request.method==='GET')return reply({title:m.title,start:m.start_ms,end:m.end_ms,name:account.name});
+ if(request.method==='GET')return reply({title:m.title,start:m.start_ms,end:m.end_ms,name:account.name,serverNow:Date.now()});
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(['connected','heartbeat','disconnected'].includes(p.action)){
  const t=Math.min(now,m.end_ms),active=p.action!=='disconnected'&&now<m.end_ms?1:0;
