@@ -23,7 +23,7 @@ export async function attendance(request,env,admin=false,user=null){
  if(admin){
  if(request.method==='GET'){
  const [m,a,n]=await Promise.all([db.prepare('SELECT * FROM meetings ORDER BY start_ms DESC').all(),db.prepare('SELECT * FROM meeting_attendance').all(),db.prepare('SELECT m.name,m.pin_hash IS NOT NULL AS configured,a.user_id FROM meeting_members m LEFT JOIN meeting_accounts a ON a.name=m.name').all()]);
- const invites=await db.prepare('SELECT meeting_id,name FROM meeting_invites').all();const presence=await db.prepare('SELECT meeting_id,name,total_ms,last_ms,active FROM meeting_presence').all();const excuses=await db.prepare('SELECT * FROM meeting_excuses').all();const progress=await db.prepare('SELECT * FROM meeting_progress').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results,presence:presence.results,excuses:excuses.results,progress:progress.results});
+ const invites=await db.prepare('SELECT meeting_id,name,user_id FROM meeting_invites').all();const presence=await db.prepare('SELECT meeting_id,name,total_ms,last_ms,active FROM meeting_presence').all();const excuses=await db.prepare('SELECT * FROM meeting_excuses').all();const progress=await db.prepare('SELECT * FROM meeting_progress').all();return reply({meetings:m.results,attendance:a.results,members:n.results,invites:invites.results,presence:presence.results,excuses:excuses.results,progress:progress.results});
  }
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(p.action==='link'||p.action==='add'){
@@ -61,6 +61,18 @@ export async function attendance(request,env,admin=false,user=null){
  const counts=[p.revisions,p.bugs,p.messages];if(counts.some(v=>!Number.isSafeInteger(v)||v<0||v>1000000))return reply({error:'Invalid counts'},400);
  if(!await db.prepare('SELECT id FROM meetings WHERE id=?').bind(p.id).first())return reply({error:'Meeting not found'},404);
  await db.prepare('INSERT INTO meeting_progress VALUES(?,?,?,?,?) ON CONFLICT(meeting_id) DO UPDATE SET revisions=excluded.revisions,bugs=excluded.bugs,messages=excluded.messages,notes=excluded.notes').bind(p.id,...counts,String(p.notes||'').slice(0,2000)).run();return reply({saved:true});
+ }
+ if(p.action==='invite'){
+ const id=typeof p.id==='string'?p.id:'',name=typeof p.name==='string'?p.name.trim():'',uid=typeof p.user_id==='string'?p.user_id:'';
+ if(!/^[a-f0-9-]{36}$/.test(id)||!name||name.length>100||!uid)return reply({error:'Select a meeting and a linked participant'},400);
+ // Add only the selected account to this meeting; do not modify attendance or other invitations.
+ const result=await db.prepare('INSERT INTO meeting_invites(meeting_id,name,user_id) SELECT m.id,a.name,a.user_id FROM meetings m JOIN meeting_accounts a ON a.name=? AND a.user_id=? JOIN meeting_members n ON n.name=a.name WHERE m.id=? AND m.end_ms>? AND NOT EXISTS (SELECT 1 FROM meeting_invites i WHERE i.meeting_id=m.id AND (i.name=a.name OR i.user_id=a.user_id))').bind(name,uid,id,Date.now()).run();
+ if(result.meta.changes)return reply({saved:true});
+ const meeting=await db.prepare('SELECT end_ms FROM meetings WHERE id=?').bind(id).first();
+ if(!meeting)return reply({error:'Meeting not found'},404);
+ if(meeting.end_ms<=Date.now())return reply({error:'This meeting has already ended'},409);
+ if(!await db.prepare('SELECT name FROM meeting_accounts WHERE name=? AND user_id=?').bind(name,uid).first())return reply({error:'The selected account is no longer linked. Refresh and select again.'},409);
+ return reply({error:'This participant is already invited'},409);
  }
  if(p.action==='rename'){
  const title=typeof p.title==='string'?p.title.trim():'';
